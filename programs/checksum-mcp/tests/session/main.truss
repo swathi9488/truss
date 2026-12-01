@@ -1,0 +1,170 @@
+// Run the message handler on fixed requests and compare each reply byte for byte.
+// The exit status is the number of the first case that fails, or zero.
+
+function expect(request: &Slice<UInt8>, reply: &Slice<UInt8>) -> Bool
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { read(request), read(reply) }
+{
+    // The buffer starts full of '*'. The byte after the reply must still be one.
+    let mutable output: [UInt8; 4096] = ['*'; 4096]
+    let written = respond(request, &mutable output)
+    written < output.len and output[written] == '*' and equal_bytes(&output[0..written], reply)
+}
+
+// The tools/list reply is long, so check its two ends and its length.
+function expect_ends(request: &Slice<UInt8>, start: &Slice<UInt8>, end: &Slice<UInt8>, length: UnsignedWord) -> Bool
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { read(request), read(start), read(end) }
+{
+    let mutable output: [UInt8; 4096] = ['*'; 4096]
+    let written = respond(request, &mutable output)
+    if written != length or written >= output.len or output[written] != '*' { return false }
+    if start.len > written or end.len > written { return false }
+    equal_bytes(&output[0..start.len], start) and equal_bytes(&output[written - end.len..written], end)
+}
+
+function main() -> UInt8
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+{
+
+    // An older client opens with initialize.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}}}",
+    ) == false { return 1 }
+
+    // A notification gets no reply.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        &"",
+    ) == false { return 2 }
+
+    // The four tools, called the way an older client calls them.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":\"hello world\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\"}],\"isError\":false}}",
+    ) == false { return 3 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"crc32\",\"arguments\":{\"text\":\"hello world\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"0d4a1185\"}],\"isError\":false}}",
+    ) == false { return 4 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"base64_encode\",\"arguments\":{\"text\":\"user:pass\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"dXNlcjpwYXNz\"}],\"isError\":false}}",
+    ) == false { return 5 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"base64_decode\",\"arguments\":{\"text\":\"dXNlcjpwYXNz\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"user:pass\"}],\"isError\":false}}",
+    ) == false { return 6 }
+
+    // JSON escapes are undone before hashing, and a string id is echoed as written.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":\"six\",\"method\":\"tools\\/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\\n\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":\"six\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"150ed7cc68ded4e82ee95f491c91eb354972318b62c9c6f6e93d2a6d48972369\"}],\"isError\":false}}",
+    ) == false { return 7 }
+
+    // Decoded text is escaped again on the way out.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"base64_decode\",\"arguments\":{\"text\":\"SGkKCSJxIg==\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Hi\\u000a\\u0009\\\"q\\\"\"}],\"isError\":false}}",
+    ) == false { return 8 }
+
+    // A 2026-07-28 client names its version on every request and never sends initialize.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"supportedVersions\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3600000,\"cacheScope\":\"public\"}}",
+    ) == false { return 9 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":\"hello world\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"content\":[{\"type\":\"text\",\"text\":\"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\"}],\"isError\":false}}",
+    ) == false { return 10 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2030-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":10,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"],\"requested\":\"2030-01-01\"}}}",
+    ) == false { return 11 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":11,\"error\":{\"code\":-32602,\"message\":\"Missing io.modelcontextprotocol/clientCapabilities in params._meta\"}}",
+    ) == false { return 12 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":12,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}",
+    ) == false { return 13 }
+
+    // A tool that cannot do what was asked says so in a result the model can read.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":5}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":13,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"The \\\"text\\\" argument is required and must be a string.\"}],\"isError\":true}}",
+    ) == false { return 14 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"base64_decode\",\"arguments\":{\"text\":\"not base64!\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":14,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"The text is not valid padded Base64.\"}],\"isError\":true}}",
+    ) == false { return 15 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"base64_decode\",\"arguments\":{\"text\":\"/w==\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":15,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"The decoded bytes are not UTF-8 text, so they cannot be returned as text.\"}],\"isError\":true}}",
+    ) == false { return 16 }
+
+    // A request the server cannot route is a protocol error.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"md5\",\"arguments\":{\"text\":\"x\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":16,\"error\":{\"code\":-32602,\"message\":\"Unknown tool\"}}",
+    ) == false { return 17 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"resources/list\"}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":17,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}",
+    ) == false { return 18 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":18,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}}}",
+    ) == false { return 19 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\",\"capabilities\":{}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":19,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}}}",
+    ) == false { return 20 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"ping\"}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":20,\"result\":{}}",
+    ) == false { return 21 }
+
+    // Input that is not a request.
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":21",
+        &"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}",
+    ) == false { return 22 }
+    if expect(
+        &"[{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"ping\"}]",
+        &"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}",
+    ) == false { return 23 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
+        &"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}",
+    ) == false { return 24 }
+    if expect(
+        &"{\"id\":23}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":23,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}",
+    ) == false { return 25 }
+    if expect(
+        &"{\"jsonrpc\":\"2.0\",\"id\":24,\"result\":{}}",
+        &"",
+    ) == false { return 26 }
+    if expect(
+        &"   ",
+        &"",
+    ) == false { return 27 }
+
+    // The tool list, in the older form and in the 2026-07-28 form with its caching hints.
+    if expect_ends(
+        &"{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"tools/list\"}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":25,\"result\":{\"tools\":[{\"name\":\"sha256\"",
+        &"\"text\"]},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}]}}",
+        1478,
+    ) == false { return 28 }
+    if expect_ends(
+        &"{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":26,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"tools\":[{\"name\":\"sha256\"",
+        &":true,\"openWorldHint\":false}}],\"ttlMs\":3600000,\"cacheScope\":\"public\"}}",
+        1629,
+    ) == false { return 29 }
+    0
+}

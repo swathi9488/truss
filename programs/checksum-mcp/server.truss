@@ -1,0 +1,346 @@
+// Decide what to answer to one message. Nothing here reads or writes outside the
+// two buffers it is given, and nothing is remembered between messages.
+
+function present(span: Span) -> Bool terminates {
+    span.start < span.end
+}
+
+function blank(line: &Slice<UInt8>) -> Bool
+    effects { read(line) }
+    terminates
+{
+    let mutable at: UnsignedWord = 0
+    while at < line.len
+        invariant at <= line.len
+        decreases to_natural(line.len) - to_natural(at)
+    {
+        if line[at] != ' ' and line[at] != '\t' and line[at] != '\r' and line[at] != '\n' { return false }
+        at = at + 1
+    }
+    true
+}
+
+// Start a reply: the envelope and the request's own id, copied byte for byte.
+function open_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span) -> Out
+    effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable out = put(output, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\"")
+    if id.start < id.end {
+        out = put(output, out, &",\"id\":")
+        out = put(output, out, &line[id.start..id.end])
+    }
+    out
+}
+
+function finish(out: Out) -> UnsignedWord
+    ensures result <= out.at
+    terminates
+{
+    if out.full { 0 } else { out.at }
+}
+
+function error_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, code: &Slice<UInt8>,
+    message: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(line), read(code), read(message) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_reply(output, line, id)
+    out = put(output, out, &",\"error\":{\"code\":")
+    out = put(output, out, code)
+    out = put(output, out, &",\"message\":\"")
+    out = put(output, out, message)
+    out = put(output, out, &"\"}}")
+    finish(out)
+}
+
+// Start a successful reply. A 2026-07-28 reply names its result type and the server.
+function open_result(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool) -> Out
+    effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable out = open_reply(output, line, id)
+    out = put(output, out, &",\"result\":{")
+    if modern {
+        out = put(output, out, &"\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":")
+        out = put(output, out, &"{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},")
+    }
+    out
+}
+
+function put_tool(output: &mutable Slice<UInt8>, out: Out, name: &Slice<UInt8>, title: &Slice<UInt8>,
+    description: &Slice<UInt8>, argument: &Slice<UInt8>) -> Out
+    effects { write(output), read(name), read(title), read(description), read(argument) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable next = put(output, out, &"{\"name\":\"")
+    next = put(output, next, name)
+    next = put(output, next, &"\",\"title\":\"")
+    next = put(output, next, title)
+    next = put(output, next, &"\",\"description\":\"")
+    next = put(output, next, description)
+    next = put(output, next, &"\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",")
+    next = put(output, next, &"\"description\":\"")
+    next = put(output, next, argument)
+    next = put(output, next, &"\"}},\"required\":[\"text\"]},")
+    put(output, next, &"\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+}
+
+function put_tools(output: &mutable Slice<UInt8>, out: Out) -> Out
+    effects { write(output) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable next = put(output, out, &"\"tools\":[")
+    next = put_tool(output, next, &"sha256", &"SHA-256",
+        &"Compute the SHA-256 digest of text, hashed as UTF-8 bytes. Returns 64 lowercase hexadecimal digits.",
+        &"The text to hash.")
+    next = put(output, next, &",")
+    next = put_tool(output, next, &"crc32", &"CRC-32",
+        &"Compute the CRC-32 checksum of text, hashed as UTF-8 bytes, with the IEEE polynomial that zlib and gzip use. Returns 8 lowercase hexadecimal digits.",
+        &"The text to checksum.")
+    next = put(output, next, &",")
+    next = put_tool(output, next, &"base64_encode", &"Base64 encode",
+        &"Encode text, taken as UTF-8 bytes, in standard padded Base64 (RFC 4648).",
+        &"The text to encode.")
+    next = put(output, next, &",")
+    next = put_tool(output, next, &"base64_decode", &"Base64 decode",
+        &"Decode standard padded Base64 (RFC 4648) to text. Fails when the input is not valid Base64 or the decoded bytes are not UTF-8 text.",
+        &"The Base64 to decode.")
+    put(output, next, &"]")
+}
+
+function put_versions(output: &mutable Slice<UInt8>, out: Out) -> Out
+    effects { write(output) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    put(output, out, &"[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"]")
+}
+
+function tool_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool,
+    text: &Slice<UInt8>, failed: Bool) -> UnsignedWord
+    imports J = Json, U = Utf8 effects { write(output), read(line), read(text) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, line, id, modern)
+    out = put(output, out, &"\"content\":[{\"type\":\"text\",\"text\":")
+    out = put_string(output, out, text)
+    if failed {
+        out = put(output, out, &"}],\"isError\":true}}")
+    } else {
+        out = put(output, out, &"}],\"isError\":false}}")
+    }
+    finish(out)
+}
+
+function call_tool(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { write(output), read(line) }
+    ensures result <= output.len
+    terminates
+{
+    let id = within(request.id, line)
+    let name = within(request.name, line)
+    let text = within(request.text, line)
+    if present(name) == false { return error_reply(output, line, id, &"-32602", &"Missing tool name") }
+    let tool = tool_code(&line[name.start..name.end])
+    if tool == TOOL_UNKNOWN { return error_reply(output, line, id, &"-32602", &"Unknown tool") }
+    if text.end - text.start < 2 {
+        return tool_reply(output, line, id, request.modern,
+            &"The \"text\" argument is required and must be a string.", true)
+    }
+
+    let mutable plain: [UInt8; 65536] = [0; 65536]
+    let length = match decode_text(&line[text.start..text.end], &mutable plain) {
+        Some(length) => length,
+        None => { return tool_reply(output, line, id, request.modern, &"The text could not be read.", true) },
+    }
+    let mutable answer: [UInt8; 87384] = [0; 87384]
+    let failure = match run_tool(tool, &plain[0..length], &mutable answer) {
+        ToolText(count) => {
+            let written = tool_reply(output, line, id, request.modern, &answer[0..count], false)
+            if written > 0 { return written }
+            FAILED_TOO_LARGE
+        },
+        ToolFailed(reason) => reason,
+    }
+    if failure == FAILED_NOT_BASE64 {
+        return tool_reply(output, line, id, request.modern, &"The text is not valid padded Base64.", true)
+    }
+    if failure == FAILED_NOT_TEXT {
+        return tool_reply(output, line, id, request.modern,
+            &"The decoded bytes are not UTF-8 text, so they cannot be returned as text.", true)
+    }
+    tool_reply(output, line, id, request.modern, &"The result is too large to return.", true)
+}
+
+const METHOD_OTHER: UInt8 = 0
+const METHOD_INITIALIZE: UInt8 = 1
+const METHOD_PING: UInt8 = 2
+const METHOD_DISCOVER: UInt8 = 3
+const METHOD_LIST: UInt8 = 4
+const METHOD_CALL: UInt8 = 5
+
+function method_code(method: &Slice<UInt8>) -> UInt8
+    imports C = JsonCodec effects { read(method) }
+    terminates
+{
+    if token_is(method, &"tools/call") { return METHOD_CALL }
+    if token_is(method, &"tools/list") { return METHOD_LIST }
+    if token_is(method, &"server/discover") { return METHOD_DISCOVER }
+    if token_is(method, &"initialize") { return METHOD_INITIALIZE }
+    if token_is(method, &"ping") { return METHOD_PING }
+    METHOD_OTHER
+}
+
+function list_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool) -> UnsignedWord
+    effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, line, id, modern)
+    out = put_tools(output, out)
+    if modern { out = put(output, out, &",\"ttlMs\":3600000,\"cacheScope\":\"public\"") }
+    out = put(output, out, &"}}")
+    finish(out)
+}
+
+function discover_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span) -> UnsignedWord
+    effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, line, id, true)
+    out = put(output, out, &"\"supportedVersions\":")
+    out = put_versions(output, out)
+    out = put(output, out, &",\"capabilities\":{\"tools\":{}},\"ttlMs\":3600000,\"cacheScope\":\"public\"}}")
+    finish(out)
+}
+
+// An older client opens with initialize and names the newest version it speaks.
+// Answer with that version when this server speaks it too, and with 2025-11-25 otherwise.
+function initialize_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, protocol: Span) -> UnsignedWord
+    imports C = JsonCodec effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len and protocol.start <= protocol.end and protocol.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, line, id, false)
+    out = put(output, out, &"\"protocolVersion\":")
+    if token_is(&line[protocol.start..protocol.end], &"2025-06-18")
+        or token_is(&line[protocol.start..protocol.end], &"2024-11-05")
+    {
+        out = put(output, out, &line[protocol.start..protocol.end])
+    } else {
+        out = put(output, out, &"\"2025-11-25\"")
+    }
+    out = put(output, out, &",\"capabilities\":{\"tools\":{}},")
+    out = put(output, out, &"\"serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}}}")
+    finish(out)
+}
+
+function unsupported_version_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, protocol: Span)
+    -> UnsignedWord
+    effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len and protocol.start <= protocol.end and protocol.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_reply(output, line, id)
+    out = put(output, out, &",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",")
+    out = put(output, out, &"\"data\":{\"supported\":")
+    out = put_versions(output, out)
+    out = put(output, out, &",\"requested\":")
+    out = put(output, out, &line[protocol.start..protocol.end])
+    out = put(output, out, &"}}}")
+    finish(out)
+}
+
+// Every position in a request comes from a token inside the line. Restating that
+// here lets a caller slice the line without a bounds check of its own. A position
+// that did not lie inside the line would be treated as absent.
+function within(span: Span, line: &Slice<UInt8>) -> Span
+    ensures result.start <= result.end and result.end <= line.len
+    terminates
+{
+    if span.start <= span.end and span.end <= line.len { span } else { Span { start: 0, end: 0 } }
+}
+
+// Answer a request: a message with a method and an id.
+function dispatch(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { write(output), read(line) }
+    ensures result <= output.len
+    terminates
+{
+    let id = within(request.id, line)
+    let name = within(request.method, line)
+    let protocol = within(request.protocol, line)
+    let method = method_code(&line[name.start..name.end])
+    if request.modern {
+        // A 2026-07-28 client names its version and capabilities on every request.
+        if token_is(&line[protocol.start..protocol.end], &"2026-07-28") == false {
+            return unsupported_version_reply(output, line, id, protocol)
+        }
+        if request.capabilities == false {
+            return error_reply(output, line, id, &"-32602",
+                &"Missing io.modelcontextprotocol/clientCapabilities in params._meta")
+        }
+        if method == METHOD_DISCOVER { return discover_reply(output, line, id) }
+    } else {
+        // An older client. initialize and ping exist only in its revisions of the protocol.
+        if method == METHOD_INITIALIZE { return initialize_reply(output, line, id, protocol) }
+        if method == METHOD_PING {
+            let out = open_result(output, line, id, false)
+            return finish(put(output, out, &"}}"))
+        }
+        if method == METHOD_DISCOVER {
+            return error_reply(output, line, id, &"-32602",
+                &"Missing io.modelcontextprotocol/protocolVersion in params._meta")
+        }
+    }
+    if method == METHOD_CALL { return call_tool(output, line, request) }
+    if method == METHOD_LIST { return list_reply(output, line, id, request.modern) }
+    error_reply(output, line, id, &"-32601", &"Method not found")
+}
+
+// Answer one message. The result is the length of the reply written to `output`,
+// or zero when the message needs no reply.
+function respond(line: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { read(line), write(output) }
+    ensures result <= output.len
+    terminates
+{
+    if blank(line) { return 0 }
+    let none = Span { start: 0, end: 0 }
+    let request = read_request(line)
+    if request.complete == false { return error_reply(output, line, none, &"-32700", &"Parse error") }
+    if request.invalid { return error_reply(output, line, none, &"-32600", &"Invalid Request") }
+    let id = within(request.id, line)
+    // An id longer than this is not echoed back.
+    if id.end - id.start > 128 { return error_reply(output, line, none, &"-32600", &"Invalid Request") }
+    if present(request.method) == false {
+        // A reply to something this server never asked needs no answer.
+        if request.reply { return 0 }
+        return error_reply(output, line, id, &"-32600", &"Invalid Request")
+    }
+    // A message without an id is a notification, and a notification is never answered.
+    if present(id) == false { return 0 }
+    dispatch(output, line, request)
+}

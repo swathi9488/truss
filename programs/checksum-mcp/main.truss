@@ -1,0 +1,64 @@
+// checksum-mcp: a Model Context Protocol server over standard input and output.
+//
+// A client starts this program and writes one JSON-RPC message per line to its
+// standard input. Each reply goes to standard output on one line. The program
+// ends when its input closes. This file is the only one that performs I/O.
+
+const LINE_LIMIT: UnsignedWord = 65536
+const REPLY_LIMIT: UnsignedWord = 131072
+
+// Answer one line and write the reply, if it needs one, in a single write.
+function answer(line: &Slice<UInt8>, too_long: Bool, reply: &mutable Slice<UInt8>) -> Bool
+    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { host_io, read(line), read(reply), write(reply) }
+    requires reply.len == 131073
+{
+    if too_long {
+        return F.write_all_output(&"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Request too large\"}}\n")
+    }
+    let written = respond(line, &mutable reply[0..REPLY_LIMIT])
+    if written == 0 { return true }
+    reply[written] = '\n'
+    F.write_all_output(&reply[0..written + 1])
+}
+
+function main() -> UInt8
+    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { host_io }
+{
+    let mutable chunk: [UInt8; 4096] = [0; 4096]
+    let mutable line: [UInt8; 65536] = [0; 65536]
+    let mutable reply: [UInt8; 131073] = [0; 131073]
+    let mutable length: UnsignedWord = 0
+    let mutable too_long = false
+    while true {
+        let count = match F.read_input(&mutable chunk) {
+            Progress(count) => count,
+            Interrupted => 0,
+            EndOfInput => {
+                // Answer a last line that had no newline, then stop.
+                if length > 0 or too_long { answer(&line[0..length], too_long, &mutable reply); }
+                return 0
+            },
+            Failed(_) => { return 1 },
+        }
+        let mutable at: UnsignedWord = 0
+        while at < count {
+            let byte = chunk[at]
+            if byte == '\n' {
+                if length > 0 or too_long {
+                    if answer(&line[0..length], too_long, &mutable reply) == false { return 1 }
+                }
+                length = 0
+                too_long = false
+            } else if length < LINE_LIMIT {
+                line[length] = byte
+                length = length + 1
+            } else {
+                too_long = true
+            }
+            at = at + 1
+        }
+    }
+    0
+}

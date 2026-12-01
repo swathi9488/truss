@@ -1,0 +1,68 @@
+// Write a reply into a caller-owned buffer.
+
+// Where the next byte of the reply goes. `full` is set once something did not fit,
+// and every later write then leaves the buffer alone.
+record Out { at: UnsignedWord, full: Bool }
+
+function put(output: &mutable Slice<UInt8>, out: Out, bytes: &Slice<UInt8>) -> Out
+    effects { write(output), read(bytes) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    if out.full or bytes.len > output.len - out.at { return Out { at: out.at, full: true } }
+    let mutable index: UnsignedWord = 0
+    while index < bytes.len
+        invariant index <= bytes.len and to_natural(out.at) + to_natural(bytes.len) <= to_natural(output.len)
+        decreases to_natural(bytes.len) - to_natural(index)
+    {
+        output[out.at + index] = bytes[index]
+        index = index + 1
+    }
+    Out { at: out.at + bytes.len, full: false }
+}
+
+// Read one character of UTF-8 text. This restates the part of the Utf8 contract
+// that the writer below relies on: a valid step moves forward and stays inside the text.
+function text_step(text: &Slice<UInt8>, offset: UnsignedWord) -> U.Utf8Step
+    imports U = Utf8 effects { read(text) }
+    ensures if result.valid { offset < result.next and result.next <= text.len } else { true }
+    terminates
+{
+    U.next_scalar(text, offset)
+}
+
+// Spell one character as it appears inside a JSON string. The result is the number
+// of bytes written, or zero when the character cannot be written.
+function spell(scalar: UInt32, spelling: &mutable Slice<UInt8>) -> UnsignedWord
+    imports J = Json effects { write(spelling) }
+    ensures result <= spelling.len
+    terminates
+{
+    J.write_string_scalar(scalar, spelling)
+}
+
+// Write UTF-8 text as a quoted JSON string, escaping what JSON requires.
+// Text that is not UTF-8 sets `full`, so the caller falls back to an error reply.
+function put_string(output: &mutable Slice<UInt8>, out: Out, text: &Slice<UInt8>) -> Out
+    imports J = Json, U = Utf8 effects { write(output), read(text) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable current = put(output, out, &"\"")
+    let mutable spelling: [UInt8; 6] = [0; 6]
+    let mutable offset: UnsignedWord = 0
+    while offset < text.len and current.full == false
+        invariant offset <= text.len and current.at <= output.len
+        decreases to_natural(text.len) - to_natural(offset)
+    {
+        let step = text_step(text, offset)
+        if step.valid == false { return Out { at: current.at, full: true } }
+        let written = spell(step.scalar, &mutable spelling)
+        if written == 0 { return Out { at: current.at, full: true } }
+        current = put(output, current, &spelling[0..written])
+        offset = step.next
+    }
+    put(output, current, &"\"")
+}

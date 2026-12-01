@@ -1,0 +1,108 @@
+// The four tools. Each takes text and writes text.
+
+const TOOL_UNKNOWN: UInt8 = 0
+const TOOL_SHA256: UInt8 = 1
+const TOOL_CRC32: UInt8 = 2
+const TOOL_BASE64_ENCODE: UInt8 = 3
+const TOOL_BASE64_DECODE: UInt8 = 4
+
+const FAILED_TOO_LARGE: UInt8 = 1
+const FAILED_NOT_BASE64: UInt8 = 2
+const FAILED_NOT_TEXT: UInt8 = 3
+
+enum ToolResult { ToolText(UnsignedWord), ToolFailed(UInt8) }
+
+function tool_code(name: &Slice<UInt8>) -> UInt8
+    imports C = JsonCodec effects { read(name) }
+    terminates
+{
+    if token_is(name, &"sha256") { return TOOL_SHA256 }
+    if token_is(name, &"crc32") { return TOOL_CRC32 }
+    if token_is(name, &"base64_encode") { return TOOL_BASE64_ENCODE }
+    if token_is(name, &"base64_decode") { return TOOL_BASE64_DECODE }
+    TOOL_UNKNOWN
+}
+
+// Run one tool on `text` and write its answer at the start of `output`.
+function run_tool(tool: UInt8, text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
+    imports S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder, U = Utf8
+    effects { read(text), read(output), write(output) }
+    ensures match result {
+        ToolText(count) => count <= output.len,
+        ToolFailed(_) => true,
+    }
+    terminates
+{
+    if tool == TOOL_SHA256 {
+        let mutable digest: [UInt8; 32] = [0; 32]
+        if S.digest(text, &mutable digest) == false { return ToolFailed(FAILED_TOO_LARGE) }
+        return match H.encode(&digest, output) {
+            HexWritten(count) => ToolText(count),
+            HexOddLength => ToolFailed(FAILED_TOO_LARGE),
+            HexInvalidDigit(_) => ToolFailed(FAILED_TOO_LARGE),
+            HexNoSpace => ToolFailed(FAILED_TOO_LARGE),
+        }
+    }
+    if tool == TOOL_CRC32 {
+        let mutable checksum: [UInt8; 4] = [0; 4]
+        O.write_big_32(&mutable checksum, K.update_ieee(0, text))
+        return match H.encode(&checksum, output) {
+            HexWritten(count) => ToolText(count),
+            HexOddLength => ToolFailed(FAILED_TOO_LARGE),
+            HexInvalidDigit(_) => ToolFailed(FAILED_TOO_LARGE),
+            HexNoSpace => ToolFailed(FAILED_TOO_LARGE),
+        }
+    }
+    if tool == TOOL_BASE64_ENCODE {
+        return match B.encode(text, output) {
+            Written(count) => ToolText(count),
+            InvalidInput => ToolFailed(FAILED_TOO_LARGE),
+            InsufficientSpace => ToolFailed(FAILED_TOO_LARGE),
+        }
+    }
+    let count = match B.decode(text, output) {
+        Written(count) => count,
+        InvalidInput => { return ToolFailed(FAILED_NOT_BASE64) },
+        InsufficientSpace => { return ToolFailed(FAILED_TOO_LARGE) },
+    }
+    if U.validate(&output[0..count]).valid { ToolText(count) } else { ToolFailed(FAILED_NOT_TEXT) }
+}
+
+// Read one character of a JSON string's content, with its escape undone. This wrapper
+// states no postcondition, so callers check what they need from the result as it runs.
+function string_scalar(content: &Slice<UInt8>, offset: UnsignedWord) -> J.JsonScalar
+    imports J = Json effects { read(content) }
+    terminates
+{
+    J.next_string_scalar(content, offset)
+}
+
+// Undo the JSON escapes of a quoted string token. The result is its UTF-8 text.
+function decode_text(token: &Slice<UInt8>, plain: &mutable Slice<UInt8>) -> Option<UnsignedWord>
+    imports J = Json, U = Utf8 effects { read(token), write(plain) }
+    requires token.len >= 2
+    ensures match result {
+        Some(count) => count <= plain.len,
+        None => true,
+    }
+    terminates
+{
+    let end = token.len - 1
+    let mutable encoded: [UInt8; 4] = [0; 4]
+    let mutable out = Out { at: 0, full: false }
+    let mutable offset: UnsignedWord = 0
+    while offset < end - 1
+        invariant out.at <= plain.len and end == token.len - 1 and token.len >= 2
+        decreases to_natural(end) - to_natural(offset)
+    {
+        let scalar = string_scalar(&token[1..end], offset)
+        if scalar.valid == false { return None }
+        if scalar.next <= offset or scalar.next > end - 1 { return None }
+        let written = U.encode_scalar(scalar.scalar, &mutable encoded)
+        if written == 0 { return None }
+        out = put(plain, out, &encoded[0..written])
+        if out.full { return None }
+        offset = scalar.next
+    }
+    Some(out.at)
+}

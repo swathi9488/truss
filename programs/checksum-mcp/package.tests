@@ -1,0 +1,3 @@
+session with . run tracked
+session-replay at tests/session with . replay
+stray-write with . reject source.undeclared-effect

@@ -1,0 +1,202 @@
+// Read one JSON-RPC message and keep the positions of the fields this server uses.
+
+const KEY_OTHER: UInt8 = 0
+const KEY_ID: UInt8 = 1
+const KEY_METHOD: UInt8 = 2
+const KEY_PARAMS: UInt8 = 3
+const KEY_RESULT: UInt8 = 4
+const KEY_ERROR: UInt8 = 5
+const KEY_NAME: UInt8 = 6
+const KEY_ARGUMENTS: UInt8 = 7
+const KEY_META: UInt8 = 8
+const KEY_TEXT: UInt8 = 9
+const KEY_VERSION: UInt8 = 10
+const KEY_CAPABILITIES: UInt8 = 11
+const KEY_LEGACY_VERSION: UInt8 = 12
+
+// A token's byte range in the line. A token is never empty, so start == end means absent.
+record Span { start: UnsignedWord, end: UnsignedWord }
+
+record Request {
+    // The line is one complete JSON object.
+    complete: Bool,
+    // The message has a result or an error member, so it is a reply and needs no answer.
+    reply: Bool,
+    // The line is JSON but not a usable message: its root is not an object,
+    // or its id is not a string or a number.
+    invalid: Bool,
+    id: Span,
+    method: Span,
+    // params.name and params.arguments.text of a tools/call request.
+    name: Span,
+    text: Span,
+    // The protocol version the client named. A 2026-07-28 client sends it on every
+    // request in params._meta, which sets `modern`. An older client sends it once,
+    // as params.protocolVersion of its initialize request.
+    modern: Bool,
+    protocol: Span,
+    // params._meta["io.modelcontextprotocol/clientCapabilities"] is present and is an object.
+    capabilities: Bool,
+}
+
+function equal_bytes(left: &Slice<UInt8>, right: &Slice<UInt8>) -> Bool
+    effects { read(left), read(right) }
+    terminates
+{
+    if left.len != right.len { return false }
+    let mutable at: UnsignedWord = 0
+    while at < left.len
+        invariant at <= left.len and left.len == right.len
+        decreases to_natural(left.len) - to_natural(at)
+    {
+        if left[at] != right[at] { return false }
+        at = at + 1
+    }
+    true
+}
+
+// Compare a quoted JSON string token with plain text, after undoing its escapes.
+function token_is(token: &Slice<UInt8>, expected: &Slice<UInt8>) -> Bool
+    imports C = JsonCodec effects { read(token), read(expected) }
+    terminates
+{
+    let mutable plain: [UInt8; 256] = [0; 256]
+    match C.decode_string(token, &mutable plain) {
+        JsonStringDecoded(count) => equal_bytes(&plain[0..count], expected),
+        JsonStringTooSmall(_) => false,
+        JsonStringInvalid(_) => false,
+        JsonStringLimit => false,
+    }
+}
+
+function key_code(token: &Slice<UInt8>) -> UInt8
+    imports C = JsonCodec effects { read(token) }
+    terminates
+{
+    let mutable plain: [UInt8; 256] = [0; 256]
+    let count = match C.decode_string(token, &mutable plain) {
+        JsonStringDecoded(count) => count,
+        JsonStringTooSmall(_) => { return KEY_OTHER },
+        JsonStringInvalid(_) => { return KEY_OTHER },
+        JsonStringLimit => { return KEY_OTHER },
+    }
+    if equal_bytes(&plain[0..count], &"id") { return KEY_ID }
+    if equal_bytes(&plain[0..count], &"method") { return KEY_METHOD }
+    if equal_bytes(&plain[0..count], &"params") { return KEY_PARAMS }
+    if equal_bytes(&plain[0..count], &"result") { return KEY_RESULT }
+    if equal_bytes(&plain[0..count], &"error") { return KEY_ERROR }
+    if equal_bytes(&plain[0..count], &"name") { return KEY_NAME }
+    if equal_bytes(&plain[0..count], &"arguments") { return KEY_ARGUMENTS }
+    if equal_bytes(&plain[0..count], &"_meta") { return KEY_META }
+    if equal_bytes(&plain[0..count], &"text") { return KEY_TEXT }
+    if equal_bytes(&plain[0..count], &"io.modelcontextprotocol/protocolVersion") { return KEY_VERSION }
+    if equal_bytes(&plain[0..count], &"io.modelcontextprotocol/clientCapabilities") { return KEY_CAPABILITIES }
+    if equal_bytes(&plain[0..count], &"protocolVersion") { return KEY_LEGACY_VERSION }
+    KEY_OTHER
+}
+
+// Read the next token. This restates the part of the Json contract that the
+// reader below relies on: a token lies inside the line, and reading one moves
+// the cursor to its end.
+function next_token(line: &Slice<UInt8>, cursor: &mutable J.JsonCursor, stack: &mutable Slice<UInt8>) -> J.JsonEvent
+    imports J = Json effects { read(line), read(cursor), write(cursor), read(stack), write(stack) }
+    ensures result.start <= result.end and result.end <= line.len
+        and (if result.start < result.end {
+            old(cursor.offset) <= result.start and cursor.offset == result.end
+        } else { true })
+    terminates
+{
+    J.next(line, cursor, stack)
+}
+
+// Record a member whose value is an object or an array. `depth` is the depth
+// inside the new container, and `top`, `middle` and `inner` are the member names
+// that lead to it from the root.
+function with_container(request: Request, depth: UnsignedWord, top: UInt8, middle: UInt8, inner: UInt8,
+    object: Bool) -> Request terminates
+{
+    let mutable next = request
+    if depth == 2 {
+        if top == KEY_ID {
+            next.invalid = true
+        } else if top == KEY_RESULT or top == KEY_ERROR {
+            next.reply = true
+        }
+    } else if depth == 4 and object and top == KEY_PARAMS and middle == KEY_META and inner == KEY_CAPABILITIES {
+        next.capabilities = true
+    }
+    next
+}
+
+// Record a member whose value is a string, a number, true, false or null.
+// `depth` is the depth of the object that holds it.
+function with_value(request: Request, depth: UnsignedWord, top: UInt8, middle: UInt8, inner: UInt8,
+    string: Bool, number: Bool, span: Span) -> Request terminates
+{
+    let mutable next = request
+    if depth == 1 {
+        if top == KEY_ID {
+            if string or number { next.id = span } else { next.invalid = true }
+        } else if top == KEY_METHOD {
+            if string { next.method = span }
+        } else if top == KEY_RESULT or top == KEY_ERROR {
+            next.reply = true
+        }
+    } else if depth == 2 and top == KEY_PARAMS and string {
+        if middle == KEY_NAME {
+            next.name = span
+        } else if middle == KEY_LEGACY_VERSION and next.modern == false {
+            next.protocol = span
+        }
+    } else if depth == 3 and top == KEY_PARAMS and string {
+        if middle == KEY_ARGUMENTS and inner == KEY_TEXT {
+            next.text = span
+        } else if middle == KEY_META and inner == KEY_VERSION {
+            next.modern = true
+            next.protocol = span
+        }
+    }
+    next
+}
+
+function read_request(line: &Slice<UInt8>) -> Request
+    imports J = Json, C = JsonCodec effects { read(line) }
+    terminates
+{
+    let none = Span { start: 0, end: 0 }
+    let mutable request = Request {
+        complete: false, reply: false, invalid: false, id: none, method: none, name: none, text: none,
+        modern: false, protocol: none, capabilities: false,
+    }
+    let mutable cursor = J.begin()
+    let mutable stack: [UInt8; 32] = [0; 32]
+    // keys[d] is the most recent member name read inside the object at depth d.
+    // It stays KEY_OTHER inside an array, so array elements are never taken for members.
+    let mutable keys: [UInt8; 4] = [0; 4]
+
+    while cursor.offset < line.len
+        decreases to_natural(line.len) - to_natural(cursor.offset)
+    {
+        let event = next_token(line, &mutable cursor, &mutable stack)
+        if event.start == event.end {
+            request.complete = event.kind == JsonEnd
+            return request
+        }
+        let depth = cursor.depth
+        if event.kind == JsonKey {
+            if depth >= 1 and depth <= 3 { keys[depth] = key_code(&line[event.start..event.end]) }
+        } else if event.kind == JsonObject or event.kind == JsonArray {
+            if event.closing == false {
+                if depth == 1 and event.kind == JsonArray { request.invalid = true }
+                request = with_container(request, depth, keys[1], keys[2], keys[3], event.kind == JsonObject)
+                if depth <= 3 { keys[depth] = KEY_OTHER }
+            }
+        } else {
+            request = with_value(request, depth, keys[1], keys[2], keys[3], event.kind == JsonString,
+                event.kind == JsonNumber, Span { start: event.start, end: event.end })
+        }
+    }
+    let last = next_token(line, &mutable cursor, &mutable stack)
+    request.complete = last.kind == JsonEnd
+    request
+}
