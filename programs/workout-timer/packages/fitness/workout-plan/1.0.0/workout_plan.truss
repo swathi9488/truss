@@ -1,0 +1,22 @@
+record Interval { work: UInt32, rest: UInt32 }
+
+contract WorkoutPlan {
+    // Which workout a day holds: 0 for a low-activity day, 1 to 5 for workouts A to E.
+    function workout_for(day: UInt32) -> UInt32
+        requires day < 28
+        ensures result <= 5
+        terminates
+
+    // Seconds of work and rest for each move in a week. Each pair fills one minute.
+    function interval(week: UInt32) -> Interval
+        requires week < 4
+        ensures to_natural(result.work) + to_natural(result.rest) == 60
+            and result.work >= 40 and result.work <= 50
+        terminates
+
+    // Counted seconds in one session: warm-up, two rounds of six moves, cool-down.
+    function session_seconds(week: UInt32) -> UInt32
+        requires week < 4
+        ensures result == 900
+        terminates
+}

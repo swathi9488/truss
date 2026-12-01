@@ -1,0 +1,155 @@
+// The words of the plan: workout names, moves, warm-up and cool-down.
+// Workouts are numbered 1 to 5 for A to E, as in the WorkoutPlan contract.
+
+function say_letter(workout: UInt32) -> () effects { host_io } {
+    if workout == 1 { say(&"A") }
+    if workout == 2 { say(&"B") }
+    if workout == 3 { say(&"C") }
+    if workout == 4 { say(&"D") }
+    if workout == 5 { say(&"E") }
+}
+
+function say_emphasis(workout: UInt32) -> () effects { host_io } {
+    if workout == 1 { say(&"Legs emphasis") }
+    if workout == 2 { say(&"Upper-body emphasis") }
+    if workout == 3 { say(&"Cardio emphasis") }
+    if workout == 4 { say(&"Kettlebell strength") }
+    if workout == 5 { say(&"Glutes and core") }
+}
+
+function say_gear(workout: UInt32) -> () effects { host_io } {
+    if workout == 1 { say(&"Dumbbells, jump rope, box") }
+    if workout == 2 { say(&"Dumbbells, glute band, jump rope, box, ball") }
+    if workout == 3 { say(&"Jump rope, box, light dumbbells, glute band, hula hoop") }
+    if workout == 4 { say(&"Kettlebell, box, jump rope, dumbbells") }
+    if workout == 5 { say(&"Dumbbells, ball, hula hoop, glute band") }
+}
+
+// The name of a move, counting moves from 0 to 5.
+function say_move(workout: UInt32, move: UInt32) -> () effects { host_io } {
+    if workout == 1 {
+        if move == 0 { say(&"Goblet squat") }
+        if move == 1 { say(&"Bent-over row") }
+        if move == 2 { say(&"Jump rope") }
+        if move == 3 { say(&"Alternating reverse lunge") }
+        if move == 4 { say(&"Push-up") }
+        if move == 5 { say(&"Forearm plank") }
+    }
+    if workout == 2 {
+        if move == 0 { say(&"Standing shoulder press") }
+        if move == 1 { say(&"Banded glute bridge") }
+        if move == 2 { say(&"Jump rope") }
+        if move == 3 { say(&"Floor chest press") }
+        if move == 4 { say(&"Triceps dip") }
+        if move == 5 { say(&"Ball crunch") }
+    }
+    if workout == 3 {
+        if move == 0 { say(&"Jump rope") }
+        if move == 1 { say(&"Box step-up") }
+        if move == 2 { say(&"Mountain climber") }
+        if move == 3 { say(&"Squat to overhead press") }
+        if move == 4 { say(&"Side-to-side band walk") }
+        if move == 5 { say(&"Hula hoop") }
+    }
+    if workout == 4 {
+        if move == 0 { say(&"Kettlebell swing") }
+        if move == 1 { say(&"One-arm kettlebell row") }
+        if move == 2 { say(&"Jump rope") }
+        if move == 3 { say(&"Kettlebell goblet squat") }
+        if move == 4 { say(&"Curl to shoulder press") }
+        if move == 5 { say(&"Russian twist") }
+    }
+    if workout == 5 {
+        if move == 0 { say(&"Romanian deadlift") }
+        if move == 1 { say(&"Ball hamstring curl") }
+        if move == 2 { say(&"Hula hoop") }
+        if move == 3 { say(&"Banded glute kickback") }
+        if move == 4 { say(&"Reverse fly") }
+        if move == 5 { say(&"Dead bug") }
+    }
+}
+
+function say_move_hint(workout: UInt32, move: UInt32) -> () effects { host_io } {
+    if workout == 1 {
+        if move == 0 { say(&"One dumbbell at the chest, 15-25 lb") }
+        if move == 1 { say(&"Two dumbbells, 10-20 lb each") }
+        if move == 2 { say(&"Small hops, or march in place") }
+        if move == 3 { say(&"Two dumbbells, 8-15 lb each") }
+        if move == 4 { say(&"Hands on the box to make it easier") }
+        if move == 5 { say(&"On the floor, hips level") }
+    }
+    if workout == 2 {
+        if move == 0 { say(&"Two dumbbells, 8-15 lb each") }
+        if move == 1 { say(&"Band above the knees") }
+        if move == 2 { say(&"Small hops, or march in place") }
+        if move == 3 { say(&"Two dumbbells, 12-20 lb each") }
+        if move == 4 { say(&"Hands on the box") }
+        if move == 5 { say(&"Lower back on the ball") }
+    }
+    if workout == 3 {
+        if move == 0 { say(&"Small hops, or march in place") }
+        if move == 1 { say(&"Switch the lead leg each rep") }
+        if move == 2 { say(&"Hands on the floor or box") }
+        if move == 3 { say(&"Two dumbbells, 5-10 lb each") }
+        if move == 4 { say(&"Band above the knees") }
+        if move == 5 { say(&"Switch direction halfway") }
+    }
+    if workout == 4 {
+        if move == 0 { say(&"Snap the hips forward; arms only guide") }
+        if move == 1 { say(&"Free hand on the box; switch sides halfway") }
+        if move == 2 { say(&"Small hops, or march in place") }
+        if move == 3 { say(&"Hold the bell at the chest") }
+        if move == 4 { say(&"Two dumbbells, 8-12 lb each") }
+        if move == 5 { say(&"Seated, one dumbbell, 5-10 lb") }
+    }
+    if workout == 5 {
+        if move == 0 { say(&"Two dumbbells, 12-20 lb each") }
+        if move == 1 { say(&"Heels on the ball, hips up") }
+        if move == 2 { say(&"Switch direction halfway") }
+        if move == 3 { say(&"On hands and knees; switch sides halfway") }
+        if move == 4 { say(&"Bent over, two dumbbells, 3-8 lb each") }
+        if move == 5 { say(&"Ball between hands and knees") }
+    }
+}
+
+function say_warm_up(step: UInt32) -> () effects { host_io } {
+    if step == 0 { say(&"March in place (or easy jump rope)") }
+    if step == 1 { say(&"Arm circles (forward, then backward)") }
+    if step == 2 { say(&"Bodyweight squats (slow and controlled)") }
+    if step == 3 { say(&"Hip hinges (hands on hips, flat back)") }
+}
+
+function say_cool_down(step: UInt32) -> () effects { host_io } {
+    if step == 0 { say(&"Hamstring stretch (standing, reach toward your toes)") }
+    if step == 1 { say(&"Chest stretch (hands clasped behind your back)") }
+    if step == 2 { say(&"Child's pose (knees wide, arms long)") }
+}
+
+function say_week_note(week: UInt32) -> () effects { host_io } {
+    if week == 0 { say(&"Learn the moves. Use the lighter end of each weight range.") }
+    if week == 1 { say(&"Same weights, 5 more seconds of work per move.") }
+    if week == 2 { say(&"Go up one dumbbell size (2-5 lb) on the strength moves.") }
+    if week == 3 { say(&"Keep the week 3 weights and hold a steady pace.") }
+}
+
+function say_weekday(day: UInt32) -> () effects { host_io } {
+    let weekday = day modulo 7
+    if weekday == 0 { say(&"Mon") }
+    if weekday == 1 { say(&"Tue") }
+    if weekday == 2 { say(&"Wed") }
+    if weekday == 3 { say(&"Thu") }
+    if weekday == 4 { say(&"Fri") }
+    if weekday == 5 { say(&"Sat") }
+    if weekday == 6 { say(&"Sun") }
+}
+
+// Day 0 is Monday, November 30, 2026. Days 1 to 27 fall in December.
+function say_date(day: UInt32) -> () effects { host_io } {
+    say_weekday(day)
+    if day == 0 {
+        say(&", Nov 30")
+    } else {
+        say(&", Dec ")
+        say_number(day)
+    }
+}

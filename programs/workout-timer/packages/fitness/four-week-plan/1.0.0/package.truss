@@ -1,0 +1,3 @@
+package "fitness/four-week-plan" {
+    requires WorkoutPlan from "fitness/workout-plan" version "1.0.0"
+}

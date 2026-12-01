@@ -1,0 +1,73 @@
+// workout-timer: the 15-Minute Workout Timer as a command-line program.
+//
+//   workout-timer              show the 4-week tracker
+//   workout-timer day 5        show day 5: its workout and the full 15-minute session
+//   workout-timer run 5        run day 5's session in real time, then tick it off
+//   workout-timer tick 5       tick day 5 off
+//   workout-timer untick 5     undo that
+
+// Read a day number from a command-line word: "1" to "28", ending in NUL.
+// A returned day counts from 0, and the contract promises it is below 28.
+function parse_day(input: &Slice<UInt8>) -> Option<UInt32>
+    effects { read(input) }
+    ensures match result {
+        Some(day) => day < 28,
+        None => true,
+    }
+    terminates
+{
+    if input.len < 2 or input.len > 3 { return None }
+    if input[0] < '0' or input[0] > '9' { return None }
+    let mutable number = UInt32(input[0]) - 48
+    if input.len == 3 {
+        if input[1] < '0' or input[1] > '9' { return None }
+        number = number * 10 + (UInt32(input[1]) - 48)
+    }
+    if number < 1 or number > 28 { return None }
+    Some(number - 1)
+}
+
+function usage() -> UInt8 effects { host_io } {
+    say(&"Usage: workout-timer [plan]\n")
+    say(&"       workout-timer day <1-28>\n")
+    say(&"       workout-timer run <1-28>\n")
+    say(&"       workout-timer tick <1-28>\n")
+    say(&"       workout-timer untick <1-28>\n")
+    2
+}
+
+function main() -> UInt8 imports P = Process effects { host_io } {
+    let count = P.argument_count()
+    if count < 2 { return show_plan() }
+
+    let mutable command: [UInt8; 8] = [0; 8]
+    let size = match P.copy_argument(1, &mutable command) {
+        Present(size) => size,
+        Missing => { return usage() },
+        Truncated => { return usage() },
+    }
+    if size > 8 { return usage() }
+    if count == 2 {
+        if same_word(&command[0..size], &"plan\0") { return show_plan() }
+        return usage()
+    }
+    if count != 3 { return usage() }
+
+    let mutable word: [UInt8; 4] = [0; 4]
+    let word_size = match P.copy_argument(2, &mutable word) {
+        Present(length) => length,
+        Missing => { return usage() },
+        Truncated => { return usage() },
+    }
+    if word_size > 4 { return usage() }
+    let day = match parse_day(&word[0..word_size]) {
+        Some(day) => day,
+        None => { return usage() },
+    }
+
+    if same_word(&command[0..size], &"day\0") { return show_day(day, false) }
+    if same_word(&command[0..size], &"run\0") { return show_day(day, true) }
+    if same_word(&command[0..size], &"tick\0") { return set_tick(day, true) }
+    if same_word(&command[0..size], &"untick\0") { return set_tick(day, false) }
+    usage()
+}

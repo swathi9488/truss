@@ -1,0 +1,32 @@
+// Real-time waiting. The Truss library has a clock but no sleep, so a wait polls
+// the clock until the time has passed. That keeps one processor core busy.
+
+function wait_until(deadline: UnsignedWord) -> Bool imports C = Clock effects { host_io } {
+    while true {
+        match C.monotonic_nanoseconds() {
+            Reading(now) => { if now >= deadline { return true } },
+            ClockUnavailable => { return false },
+        }
+    }
+    false
+}
+
+// Count a step down on one line of the terminal, then clear the line and ring the bell.
+function count_down(seconds: UInt32) -> () imports C = Clock effects { host_io } {
+    let start = match C.monotonic_nanoseconds() {
+        Reading(now) => now,
+        ClockUnavailable => { return () },
+    }
+    let mutable left = seconds
+    while left > 0 {
+        say(&"\r       ")
+        say_number(left)
+        say(&" s left  ")
+        let passed = UnsignedWord(seconds - left + 1)
+        if wait_until(start + passed * 1000000000) == false { return () }
+        left = left - 1
+    }
+    let bell: [UInt8; 1] = [7]
+    say(&"\r                    \r")
+    say(&bell)
+}

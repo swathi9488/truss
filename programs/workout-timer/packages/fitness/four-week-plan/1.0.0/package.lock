@@ -1,0 +1,5 @@
+truss-bootstrap-lock-v2
+target aarch64-apple-darwin
+package fitness/four-week-plan 589258ccecc2d167ce4d94fac589018de4205c09b2f3d9c28a5f72dc3bd7618c
+implemented-contract WorkoutPlan fitness/workout-plan 1.0.0 0869543ef74cbccdb537b0d69fd53151425395c937784848f584b27d8d7fc6ff e48f9143ff0a4fb878859619843c10f23e636c8b08dab591f1f4ff867cececca
+proof fitness/workout-plan 1.0.0 e4d407c08fd9ce6ce42b3373fee4d41e2ec8687c7b51773c763bfc5a13c35f3a

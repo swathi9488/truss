@@ -1,0 +1,40 @@
+// Output helpers. These have no proof clauses, so their bounds are checked when they run.
+
+function say(text: &Slice<UInt8>) -> () imports F = Files effects { host_io, read(text) } {
+    F.write_all_output(text);
+}
+
+function say_number(value: UInt32) -> () imports F = Files effects { host_io } {
+    let mutable digits: [UInt8; 10] = [0; 10]
+    let mutable at: UnsignedWord = 9
+    let mutable rest = value
+    digits[9] = UInt8(48 + rest modulo 10)
+    rest = rest / 10
+    while rest > 0 and at > 0 {
+        at = at - 1
+        digits[at] = UInt8(48 + rest modulo 10)
+        rest = rest / 10
+    }
+    F.write_all_output(&digits[at..10]);
+}
+
+// Minutes and seconds, such as " 2:40", padded to five characters.
+function say_clock(seconds: UInt32) -> () effects { host_io } {
+    let minutes = seconds / 60
+    let left = seconds modulo 60
+    if minutes < 10 { say(&" ") }
+    say_number(minutes)
+    say(&":")
+    if left < 10 { say(&"0") }
+    say_number(left)
+}
+
+function same_word(input: &Slice<UInt8>, word: &Slice<UInt8>) -> Bool effects { read(input), read(word) } {
+    if input.len != word.len { return false }
+    let mutable at: UnsignedWord = 0
+    while at < input.len {
+        if input[at] != word[at] { return false }
+        at = at + 1
+    }
+    true
+}

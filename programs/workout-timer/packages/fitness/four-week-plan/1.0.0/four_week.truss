@@ -1,0 +1,50 @@
+implementation FourWeekPlan of WorkoutPlan {
+    function workout_for(day: UInt32) -> UInt32 {
+        let weekday = day modulo 7
+        if weekday == 0 { return 1 }
+        if weekday == 1 { return 2 }
+        if weekday == 2 { return 3 }
+        if weekday == 4 { return 4 }
+        if weekday == 5 { return 5 }
+        0
+    }
+
+    function interval(week: UInt32) -> Interval {
+        if week == 0 { return Interval { work: 40, rest: 20 } }
+        if week == 3 { return Interval { work: 50, rest: 10 } }
+        Interval { work: 45, rest: 15 }
+    }
+
+    function session_seconds(week: UInt32) -> UInt32 {
+        let pace = interval(week)
+        let mutable total: UInt32 = 0
+
+        let mutable warm: UInt32 = 0
+        while warm < 4
+            invariant warm <= 4 and to_natural(total) == 30 * to_natural(warm)
+            decreases 4 - to_natural(warm)
+        {
+            total = total + 30
+            warm = warm + 1
+        }
+
+        let mutable move: UInt32 = 0
+        while move < 12
+            invariant move <= 12 and to_natural(total) == 120 + 60 * to_natural(move)
+            decreases 12 - to_natural(move)
+        {
+            total = total + pace.work + pace.rest
+            move = move + 1
+        }
+
+        let mutable cool: UInt32 = 0
+        while cool < 3
+            invariant cool <= 3 and to_natural(total) == 840 + 20 * to_natural(cool)
+            decreases 3 - to_natural(cool)
+        {
+            total = total + 20
+            cool = cool + 1
+        }
+        total
+    }
+}

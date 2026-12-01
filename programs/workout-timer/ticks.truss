@@ -1,0 +1,57 @@
+// Ticked-off days are kept in workout-ticks.txt in the directory you run from:
+// one character per day, '1' for done and '0' for not done.
+
+// Fill `ticks` from the file. A missing or unreadable file leaves every day unticked.
+function load_ticks(ticks: &mutable Slice<UInt8>) -> ()
+    imports F = Files effects { host_io, read(ticks), write(ticks) }
+    requires ticks.len == 28
+{
+    let file = F.open_read(&"workout-ticks.txt\0")
+    if F.open_error(&file) != 0 {
+        F.close(file);
+        return ()
+    }
+    let mutable saved: [UInt8; 64] = [0; 64]
+    let count = match F.read_all(&file, &mutable saved) {
+        Complete(read) => read,
+        Limit => 0,
+        ReadFailed(_) => 0,
+    }
+    F.close(file);
+    if count < 28 { return () }
+    let mutable day: UnsignedWord = 0
+    while day < 28 {
+        if saved[day] == '1' { ticks[day] = 1 }
+        day = day + 1
+    }
+}
+
+function save_ticks(ticks: &Slice<UInt8>) -> Bool
+    imports F = Files effects { host_io, read(ticks) }
+    requires ticks.len == 28
+{
+    let mutable line: [UInt8; 29] = ['0'; 29]
+    let mutable day: UnsignedWord = 0
+    while day < 28 {
+        if ticks[day] == 1 { line[day] = '1' }
+        day = day + 1
+    }
+    line[28] = '\n'
+
+    let existing = F.open_update(&"workout-ticks.txt\0")
+    if F.open_error(&existing) == 0 {
+        let written = F.write_all(&existing, &line)
+        let closed = F.close(existing)
+        return written and closed
+    }
+    F.close(existing);
+
+    let created = F.create_new(&"workout-ticks.txt\0", 420)
+    if F.open_error(&created) != 0 {
+        F.close(created);
+        return false
+    }
+    let written = F.write_all(&created, &line)
+    let closed = F.close(created)
+    written and closed
+}

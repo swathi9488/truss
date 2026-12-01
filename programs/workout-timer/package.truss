@@ -1,0 +1,10 @@
+package "workout-timer" {
+    requires WorkoutPlan from "fitness/workout-plan" version "1.0.0"
+    bind WorkoutPlan to provider "fitness/four-week-plan" version "1.0.0"
+    requires Files from "truss/io/files" version "1.0.0"
+    bind Files to provider "truss/io/files/local" version "1.0.0"
+    requires Process from "truss/system/process" version "1.0.0"
+    bind Process to provider "truss/system/process/system" version "1.0.0"
+    requires Clock from "truss/system/clock" version "1.0.0"
+    bind Clock to provider "truss/system/clock/system" version "1.0.0"
+}

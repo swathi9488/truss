@@ -1,0 +1,212 @@
+// The two screens of the app: the 4-week tracker and one day's session.
+
+function week_of(day: UInt32) -> UInt32
+    requires day < 28
+    ensures result < 4 and 7 * to_natural(result) <= to_natural(day)
+    terminates
+{
+    if day < 7 { return 0 }
+    if day < 14 { return 1 }
+    if day < 21 { return 2 }
+    3
+}
+
+function show_plan() -> UInt8 imports Plan = WorkoutPlan effects { host_io } {
+    let mutable ticks: [UInt8; 28] = [0; 28]
+    load_ticks(&mutable ticks)
+
+    say(&"15-MINUTE WORKOUT TIMER: 4 weeks from Mon, Nov 30\n\n")
+    say(&"        Mon  Tue  Wed  Thu  Fri  Sat  Sun\n")
+    let mutable workouts_done: UInt32 = 0
+    let mutable low_days_done: UInt32 = 0
+    let mutable day: UInt32 = 0
+    while day < 28
+        invariant day <= 28
+    {
+        if day modulo 7 == 0 {
+            say(&"Week ")
+            say_number(week_of(day) + 1)
+            say(&"  ")
+        }
+        let workout = Plan.workout_for(day)
+        let done = ticks[UnsignedWord(day)] == 1
+        if workout == 0 { say(&" -") } else { say(&" "); say_letter(workout) }
+        if done {
+            say(&"*")
+            if workout == 0 { low_days_done = low_days_done + 1 } else { workouts_done = workouts_done + 1 }
+        }
+        if day modulo 7 == 6 {
+            say(&"\n")
+        } else {
+            if done { say(&"  ") } else { say(&"   ") }
+        }
+        day = day + 1
+    }
+    say(&"\nA to E: workout days   -: low-activity days   *: ticked off\n")
+    say(&"Workouts done: ")
+    say_number(workouts_done)
+    say(&"/20   Low-activity days done: ")
+    say_number(low_days_done)
+    say(&"/8\n")
+    0
+}
+
+function say_row(clock: UInt32, kind: &Slice<UInt8>, seconds: UInt32) -> () effects { host_io, read(kind) } {
+    say_clock(clock)
+    say(&"  ")
+    say(kind)
+    say_number(seconds)
+    say(&" s")
+}
+
+// Print every step of one session with the time it starts at. When `live` is true,
+// also count each step down in real time. The result is the time on the session
+// clock at the end, and the contract says it is always 15:00.
+function say_session(workout: UInt32, week: UInt32, live: Bool) -> UInt32
+    imports Plan = WorkoutPlan effects { host_io }
+    requires workout >= 1 and workout <= 5 and week < 4
+    ensures result == 900
+{
+    let pace = Plan.interval(week)
+    let mutable clock: UInt32 = 0
+    if live {
+        say(&"       Get ready\n")
+        count_down(5)
+    }
+
+    let mutable warm: UInt32 = 0
+    while warm < 4
+        invariant warm <= 4 and to_natural(clock) == 30 * to_natural(warm)
+    {
+        say_row(clock, &"Warm-up    ", 30)
+        say(&"  ")
+        say_warm_up(warm)
+        say(&"\n")
+        if live { count_down(30) }
+        clock = clock + 30
+        warm = warm + 1
+    }
+
+    let mutable round: UInt32 = 0
+    while round < 2
+        invariant round <= 2 and to_natural(clock) == 120 + 360 * to_natural(round)
+    {
+        say(&"       Round ")
+        say_number(round + 1)
+        say(&" of 2\n")
+        let mutable move: UInt32 = 0
+        while move < 6
+            invariant move <= 6 and round < 2
+                and to_natural(clock) == 120 + 360 * to_natural(round) + 60 * to_natural(move)
+        {
+            say_row(clock, &"Work       ", pace.work)
+            say(&"  ")
+            say_move(workout, move)
+            say(&"\n")
+            if live { count_down(pace.work) }
+            clock = clock + pace.work
+            say_row(clock, &"Rest       ", pace.rest)
+            say(&"\n")
+            if live { count_down(pace.rest) }
+            clock = clock + pace.rest
+            move = move + 1
+        }
+        round = round + 1
+    }
+
+    let mutable cool: UInt32 = 0
+    while cool < 3
+        invariant cool <= 3 and to_natural(clock) == 840 + 20 * to_natural(cool)
+    {
+        say_row(clock, &"Cool-down  ", 20)
+        say(&"  ")
+        say_cool_down(cool)
+        say(&"\n")
+        if live { count_down(20) }
+        clock = clock + 20
+        cool = cool + 1
+    }
+    say_clock(clock)
+    say(&"  Done\n")
+    clock
+}
+
+// Show one day. When `live` is true, run its session in real time and tick the day off at the end.
+function show_day(day: UInt32, live: Bool) -> UInt8
+    imports Plan = WorkoutPlan effects { host_io }
+    requires day < 28
+{
+    let mutable ticks: [UInt8; 28] = [0; 28]
+    load_ticks(&mutable ticks)
+    let week = week_of(day)
+    let workout = Plan.workout_for(day)
+
+    say(&"Day ")
+    say_number(day + 1)
+    say(&" of 28: ")
+    say_date(day)
+    say(&", week ")
+    say_number(week + 1)
+    say(&" of 4")
+    if ticks[UnsignedWord(day)] == 1 { say(&" (ticked off)") }
+    say(&"\n")
+
+    if workout == 0 {
+        say(&"Low-activity day. Move at a pace where you can talk comfortably.\n")
+        say(&"No weights and no jump rope. Pick one:\n")
+        say(&"  1. A 15-30 minute easy walk\n")
+        say(&"  2. 10 minutes of gentle stretching for hips, hamstrings, chest and shoulders\n")
+        say(&"  3. Relaxed hula hooping or easy mobility work on the ball\n")
+        if live { say(&"There is no timed session on a low-activity day. Use tick when you are done.\n") }
+        return 0
+    }
+
+    let pace = Plan.interval(week)
+    say(&"Workout ")
+    say_letter(workout)
+    say(&": ")
+    say_emphasis(workout)
+    say(&", ")
+    say_number(pace.work)
+    say(&" s work / ")
+    say_number(pace.rest)
+    say(&" s rest\nWeek note: ")
+    say_week_note(week)
+    say(&"\nYou need: ")
+    say_gear(workout)
+    say(&"\n\nMoves\n")
+    let mutable move: UInt32 = 0
+    while move < 6 {
+        say(&"  ")
+        say_number(move + 1)
+        say(&". ")
+        say_move(workout, move)
+        say(&" (")
+        say_move_hint(workout, move)
+        say(&")\n")
+        move = move + 1
+    }
+    say(&"\nSession\n")
+    say_session(workout, week, live);
+    if live { return set_tick(day, true) }
+    0
+}
+
+function set_tick(day: UInt32, done: Bool) -> UInt8
+    effects { host_io }
+    requires day < 28
+{
+    let mutable ticks: [UInt8; 28] = [0; 28]
+    load_ticks(&mutable ticks)
+    ticks[UnsignedWord(day)] = if done { 1 } else { 0 }
+    if save_ticks(&ticks) == false {
+        say(&"Could not save workout-ticks.txt in this directory.\n")
+        return 3
+    }
+    say(&"Day ")
+    say_number(day + 1)
+    say(&" (")
+    say_date(day)
+    if done { say(&") is ticked off.\n") } else { say(&") is no longer ticked off.\n") }
+    0
+}
