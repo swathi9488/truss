@@ -6,7 +6,7 @@
 
 // Answer one line and write the reply, if it needs one, in a single write.
 function answer(line: &Slice<UInt8>, too_long: Bool, reply: &mutable Slice<UInt8>) -> Bool
-    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
+    imports F = Files
     effects { host_io, read(line), read(reply), write(reply) }
     requires reply.len == REPLY_SPACE
 {
@@ -20,7 +20,7 @@ function answer(line: &Slice<UInt8>, too_long: Bool, reply: &mutable Slice<UInt8
 }
 
 function main() -> UInt8
-    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
+    imports F = Files
     effects { host_io }
 {
     let mutable chunk: [UInt8; CHUNK_SIZE] = [0; CHUNK_SIZE]

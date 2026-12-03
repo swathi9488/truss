@@ -1,0 +1,76 @@
+// tools/call: run one tool on the text it was given and reply with its answer.
+
+// Reply to tools/call with text for the model: a tool's answer, or the reason there is none.
+function tool_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool,
+    text: &Slice<UInt8>, failed: Bool) -> UnsignedWord
+    effects { write(output), read(id), read(text) }
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, id, modern)
+    out = put(output, out, &"\"content\":[{\"type\":\"text\",\"text\":")
+    out = put_string(output, out, text)
+    if failed {
+        out = put(output, out, &"}],\"isError\":true}}")
+    } else {
+        out = put(output, out, &"}],\"isError\":false}}")
+    }
+    finish(out)
+}
+
+// Tell the model why a tool could not answer.
+function failure_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool,
+    failure: ToolFailure) -> UnsignedWord
+    effects { write(output), read(id) }
+    ensures result <= output.len
+    terminates
+{
+    match failure {
+        NotBase64 => tool_reply(output, id, modern, &"The text is not valid padded Base64.", true),
+        NotText => tool_reply(output, id, modern,
+            &"The decoded bytes are not UTF-8 text, so they cannot be returned as text.", true),
+        AnswerTooLarge => tool_reply(output, id, modern, &"The result is too large to return.", true),
+    }
+}
+
+// Run `tool` on the text argument, which is still a JSON string token, and reply with its answer.
+function run_call(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool, tool: Tool,
+    text: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(id), read(text) }
+    ensures result <= output.len
+    terminates
+{
+    // A string token is at least its two quotes.
+    if text.len < 2 {
+        return tool_reply(output, id, modern, &"The \"text\" argument is required and must be a string.", true)
+    }
+    let mutable plain: [UInt8; TEXT_LIMIT] = [0; TEXT_LIMIT]
+    let length = match decode_text(text, &mutable plain) {
+        Some(length) => length,
+        None => { return tool_reply(output, id, modern, &"The text could not be read.", true) },
+    }
+    let mutable answer: [UInt8; ANSWER_LIMIT] = [0; ANSWER_LIMIT]
+    let failure = match run_tool(tool, &plain[0..length], &mutable answer) {
+        ToolText(count) => {
+            let written = tool_reply(output, id, modern, &answer[0..count], false)
+            if written > 0 { return written }
+            AnswerTooLarge
+        },
+        ToolFailed(reason) => reason,
+    }
+    failure_reply(output, id, modern, failure)
+}
+
+// Answer tools/call. A call that names no tool this server has is a protocol error.
+function call_tool(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, line: &Slice<UInt8>, request: Request)
+    -> UnsignedWord
+    effects { write(output), read(id), read(line) }
+    ensures result <= output.len
+    terminates
+{
+    if present(request.name) == false { return error_reply(output, id, InvalidParams, &"Missing tool name") }
+    match tool_named(field(line, request.name)) {
+        Some(tool) => run_call(output, id, request.modern, tool, field(line, request.text)),
+        None => error_reply(output, id, InvalidParams, &"Unknown tool"),
+    }
+}

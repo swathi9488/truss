@@ -1,0 +1,100 @@
+// The methods other than tools/call, and the reply to each.
+
+// The methods this server answers. Every other method is MethodOther.
+enum Method { MethodInitialize, MethodPing, MethodDiscover, MethodList, MethodCall, MethodOther }
+
+// Find a method from its name as a quoted JSON string.
+function method_named(name: &Slice<UInt8>) -> Method
+    effects { read(name) }
+    terminates
+{
+    if token_is(name, &"tools/call") { return MethodCall }
+    if token_is(name, &"tools/list") { return MethodList }
+    if token_is(name, &"server/discover") { return MethodDiscover }
+    if token_is(name, &"initialize") { return MethodInitialize }
+    if token_is(name, &"ping") { return MethodPing }
+    MethodOther
+}
+
+// The protocol versions this server speaks, newest first.
+function put_versions(output: &mutable Slice<UInt8>, out: Out) -> Out
+    effects { write(output) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    put(output, out, &"[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"]")
+}
+
+// An older client opens with initialize and names the newest version it speaks.
+// Answer with that version when this server speaks it too, and with 2025-11-25 otherwise.
+function initialize_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, offered: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(id), read(offered) }
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, id, false)
+    out = put(output, out, &"\"protocolVersion\":")
+    if token_is(offered, &"2025-06-18") or token_is(offered, &"2024-11-05") {
+        out = put(output, out, offered)
+    } else {
+        out = put(output, out, &"\"2025-11-25\"")
+    }
+    out = put(output, out, &",\"capabilities\":{\"tools\":{}},\"serverInfo\":")
+    out = put_server_info(output, out)
+    out = put(output, out, &"}}")
+    finish(out)
+}
+
+// ping asks only whether the server is still there. The answer is an empty result.
+function ping_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(id) }
+    ensures result <= output.len
+    terminates
+{
+    let out = open_result(output, id, false)
+    finish(put(output, out, &"}}"))
+}
+
+// Answer tools/list. A 2026-07-28 reply also says how long the list may be cached.
+function list_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool) -> UnsignedWord
+    effects { write(output), read(id) }
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, id, modern)
+    out = put_tools(output, out)
+    if modern { out = put(output, out, &",\"ttlMs\":3600000,\"cacheScope\":\"public\"") }
+    out = put(output, out, &"}}")
+    finish(out)
+}
+
+// Answer server/discover, which tells a 2026-07-28 client what it would once have learned from initialize.
+function discover_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(id) }
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_result(output, id, true)
+    out = put(output, out, &"\"supportedVersions\":")
+    out = put_versions(output, out)
+    out = put(output, out, &",\"capabilities\":{\"tools\":{}},\"ttlMs\":3600000,\"cacheScope\":\"public\"}}")
+    finish(out)
+}
+
+// Refuse a 2026-07-28 request that names a version this server does not speak.
+function unsupported_version_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, requested: &Slice<UInt8>)
+    -> UnsignedWord
+    effects { write(output), read(id), read(requested) }
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_reply(output, id)
+    out = put(output, out, &",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",")
+    out = put(output, out, &"\"data\":{\"supported\":")
+    out = put_versions(output, out)
+    out = put(output, out, &",\"requested\":")
+    out = put(output, out, requested)
+    out = put(output, out, &"}}}")
+    finish(out)
+}

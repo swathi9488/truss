@@ -1,0 +1,61 @@
+// JSON string tokens as text: compare one with a name, or undo its escapes.
+
+function equal_bytes(left: &Slice<UInt8>, right: &Slice<UInt8>) -> Bool
+    imports B = Bytes effects { read(left), read(right) }
+    terminates
+{
+    left.len == right.len and B.starts_with(left, 0, right)
+}
+
+// Compare a quoted JSON string token with plain text, after undoing its escapes.
+function token_is(token: &Slice<UInt8>, expected: &Slice<UInt8>) -> Bool
+    imports C = JsonCodec effects { read(token), read(expected) }
+    terminates
+{
+    let mutable plain: [UInt8; NAME_LIMIT] = [0; NAME_LIMIT]
+    match C.decode_string(token, &mutable plain) {
+        JsonStringDecoded(count) => equal_bytes(&plain[0..count], expected),
+        JsonStringTooSmall(_) => false,
+        JsonStringInvalid(_) => false,
+        JsonStringLimit => false,
+    }
+}
+
+// Read one character of a JSON string's content, with its escape undone. This wrapper
+// states no postcondition, so callers check what they need from the result as it runs.
+function string_scalar(content: &Slice<UInt8>, offset: UnsignedWord) -> J.JsonScalar
+    imports J = Json effects { read(content) }
+    terminates
+{
+    J.next_string_scalar(content, offset)
+}
+
+// Undo the JSON escapes of a quoted string token. The result is its UTF-8 text.
+function decode_text(token: &Slice<UInt8>, plain: &mutable Slice<UInt8>) -> Option<UnsignedWord>
+    imports U = Utf8 effects { read(token), write(plain) }
+    requires token.len >= 2
+    ensures match result {
+        Some(count) => count <= plain.len,
+        None => true,
+    }
+    terminates
+{
+    let end = token.len - 1
+    let mutable encoded: [UInt8; 4] = [0; 4]
+    let mutable out = Out { at: 0, full: false }
+    let mutable offset: UnsignedWord = 0
+    while offset < end - 1
+        invariant out.at <= plain.len and end == token.len - 1 and token.len >= 2
+        decreases to_natural(end) - to_natural(offset)
+    {
+        let scalar = string_scalar(&token[1..end], offset)
+        if scalar.valid == false { return None }
+        if scalar.next <= offset or scalar.next > end - 1 { return None }
+        let written = U.encode_scalar(scalar.scalar, &mutable encoded)
+        if written == 0 { return None }
+        out = put(plain, out, &encoded[0..written])
+        if out.full { return None }
+        offset = scalar.next
+    }
+    Some(out.at)
+}

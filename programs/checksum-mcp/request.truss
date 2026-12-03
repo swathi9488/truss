@@ -38,6 +38,7 @@ record Request {
     capabilities: Bool,
 }
 
+// Whether the message had this field. A token is never empty.
 function present(span: Span) -> Bool terminates {
     span.start < span.end
 }
@@ -54,27 +55,7 @@ function field(line: &Slice<UInt8>, span: Span) -> &Slice<UInt8> borrows line
     &line[0..0]
 }
 
-function equal_bytes(left: &Slice<UInt8>, right: &Slice<UInt8>) -> Bool
-    imports B = Bytes effects { read(left), read(right) }
-    terminates
-{
-    left.len == right.len and B.starts_with(left, 0, right)
-}
-
-// Compare a quoted JSON string token with plain text, after undoing its escapes.
-function token_is(token: &Slice<UInt8>, expected: &Slice<UInt8>) -> Bool
-    imports C = JsonCodec effects { read(token), read(expected) }
-    terminates
-{
-    let mutable plain: [UInt8; NAME_LIMIT] = [0; NAME_LIMIT]
-    match C.decode_string(token, &mutable plain) {
-        JsonStringDecoded(count) => equal_bytes(&plain[0..count], expected),
-        JsonStringTooSmall(_) => false,
-        JsonStringInvalid(_) => false,
-        JsonStringLimit => false,
-    }
-}
-
+// Find a member name from its quoted JSON string.
 function key_named(token: &Slice<UInt8>) -> Key
     imports C = JsonCodec effects { read(token) }
     terminates
@@ -184,7 +165,7 @@ function with_value(request: Request, depth: UnsignedWord, path: Path, kind: J.J
 }
 
 function read_request(line: &Slice<UInt8>) -> Request
-    imports J = Json, C = JsonCodec effects { read(line) }
+    imports J = Json effects { read(line) }
     terminates
 {
     let none = Span { start: 0, end: 0 }

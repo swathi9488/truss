@@ -1,4 +1,5 @@
-// The four tools. Each takes text and answers with text.
+// The four tools: their names, how they are described to a client, and what
+// they compute. Each takes text and answers with text.
 
 enum Tool { ToolSha256, ToolCrc32, ToolBase64Encode, ToolBase64Decode }
 
@@ -10,7 +11,7 @@ enum ToolResult { ToolText(UnsignedWord), ToolFailed(ToolFailure) }
 
 // Find a tool from its name as a quoted JSON string.
 function tool_named(name: &Slice<UInt8>) -> Option<Tool>
-    imports C = JsonCodec effects { read(name) }
+    effects { read(name) }
     terminates
 {
     if token_is(name, &"sha256") { return Some(ToolSha256) }
@@ -20,9 +21,55 @@ function tool_named(name: &Slice<UInt8>) -> Option<Tool>
     None
 }
 
+// Describe one tool for tools/list. Every tool takes one string argument named "text".
+function put_tool(output: &mutable Slice<UInt8>, out: Out, name: &Slice<UInt8>, title: &Slice<UInt8>,
+    description: &Slice<UInt8>, argument: &Slice<UInt8>) -> Out
+    effects { write(output), read(name), read(title), read(description), read(argument) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable next = put(output, out, &"{\"name\":\"")
+    next = put(output, next, name)
+    next = put(output, next, &"\",\"title\":\"")
+    next = put(output, next, title)
+    next = put(output, next, &"\",\"description\":\"")
+    next = put(output, next, description)
+    next = put(output, next, &"\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",")
+    next = put(output, next, &"\"description\":\"")
+    next = put(output, next, argument)
+    next = put(output, next, &"\"}},\"required\":[\"text\"]},")
+    put(output, next, &"\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+}
+
+// Describe the four tools for tools/list.
+function put_tools(output: &mutable Slice<UInt8>, out: Out) -> Out
+    effects { write(output) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable next = put(output, out, &"\"tools\":[")
+    next = put_tool(output, next, &"sha256", &"SHA-256",
+        &"Compute the SHA-256 digest of text, hashed as UTF-8 bytes. Returns 64 lowercase hexadecimal digits.",
+        &"The text to hash.")
+    next = put(output, next, &",")
+    next = put_tool(output, next, &"crc32", &"CRC-32",
+        &"Compute the CRC-32 checksum of text, hashed as UTF-8 bytes, with the IEEE polynomial that zlib and gzip use. Returns 8 lowercase hexadecimal digits.",
+        &"The text to checksum.")
+    next = put(output, next, &",")
+    next = put_tool(output, next, &"base64_encode", &"Base64 encode",
+        &"Encode text, taken as UTF-8 bytes, in standard padded Base64 (RFC 4648).",
+        &"The text to encode.")
+    next = put(output, next, &",")
+    next = put_tool(output, next, &"base64_decode", &"Base64 decode",
+        &"Decode standard padded Base64 (RFC 4648) to text. Fails when the input is not valid Base64 or the decoded bytes are not UTF-8 text.",
+        &"The Base64 to decode.")
+    put(output, next, &"]")
+}
+
 // Run one tool on `text` and write its answer at the start of `output`.
 function run_tool(tool: Tool, text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
-    imports S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder, U = Utf8
     effects { read(text), read(output), write(output) }
     ensures match result {
         ToolText(count) => count <= output.len,
@@ -39,7 +86,7 @@ function run_tool(tool: Tool, text: &Slice<UInt8>, output: &mutable Slice<UInt8>
 }
 
 function sha256_hex(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
-    imports S = Sha256, H = Hex effects { read(text), write(output) }
+    imports S = Sha256 effects { read(text), write(output) }
     ensures match result {
         ToolText(count) => count <= output.len,
         ToolFailed(_) => true,
@@ -53,7 +100,7 @@ function sha256_hex(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolR
 
 // The checksum is written most significant byte first, the way it is usually printed.
 function crc32_hex(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
-    imports K = Crc32, O = ByteOrder, H = Hex effects { read(text), write(output) }
+    imports K = Crc32, O = ByteOrder effects { read(text), write(output) }
     ensures match result {
         ToolText(count) => count <= output.len,
         ToolFailed(_) => true,
@@ -111,43 +158,4 @@ function base64_decode(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> To
         InsufficientSpace => { return ToolFailed(AnswerTooLarge) },
     }
     if U.validate(&output[0..count]).valid { ToolText(count) } else { ToolFailed(NotText) }
-}
-
-// Read one character of a JSON string's content, with its escape undone. This wrapper
-// states no postcondition, so callers check what they need from the result as it runs.
-function string_scalar(content: &Slice<UInt8>, offset: UnsignedWord) -> J.JsonScalar
-    imports J = Json effects { read(content) }
-    terminates
-{
-    J.next_string_scalar(content, offset)
-}
-
-// Undo the JSON escapes of a quoted string token. The result is its UTF-8 text.
-function decode_text(token: &Slice<UInt8>, plain: &mutable Slice<UInt8>) -> Option<UnsignedWord>
-    imports J = Json, U = Utf8 effects { read(token), write(plain) }
-    requires token.len >= 2
-    ensures match result {
-        Some(count) => count <= plain.len,
-        None => true,
-    }
-    terminates
-{
-    let end = token.len - 1
-    let mutable encoded: [UInt8; 4] = [0; 4]
-    let mutable out = Out { at: 0, full: false }
-    let mutable offset: UnsignedWord = 0
-    while offset < end - 1
-        invariant out.at <= plain.len and end == token.len - 1 and token.len >= 2
-        decreases to_natural(end) - to_natural(offset)
-    {
-        let scalar = string_scalar(&token[1..end], offset)
-        if scalar.valid == false { return None }
-        if scalar.next <= offset or scalar.next > end - 1 { return None }
-        let written = U.encode_scalar(scalar.scalar, &mutable encoded)
-        if written == 0 { return None }
-        out = put(plain, out, &encoded[0..written])
-        if out.full { return None }
-        offset = scalar.next
-    }
-    Some(out.at)
 }

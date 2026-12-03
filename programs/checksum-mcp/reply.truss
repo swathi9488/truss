@@ -1,9 +1,11 @@
-// Write a reply into a caller-owned buffer.
+// Write a reply into a caller-owned buffer: first the bytes, then the JSON-RPC
+// envelope that every reply shares.
 
 // Where the next byte of the reply goes. `full` is set once something did not fit,
 // and every later write then leaves the buffer alone.
 record Out { at: UnsignedWord, full: Bool }
 
+// Append `bytes` to the reply, or mark it full when they do not fit.
 function put(output: &mutable Slice<UInt8>, out: Out, bytes: &Slice<UInt8>) -> Out
     imports B = Bytes effects { write(output), read(bytes) }
     requires out.at <= output.len
@@ -37,7 +39,7 @@ function spell(scalar: UInt32, spelling: &mutable Slice<UInt8>) -> UnsignedWord
 // Write UTF-8 text as a quoted JSON string, escaping what JSON requires.
 // Text that is not UTF-8 sets `full`, so the caller falls back to an error reply.
 function put_string(output: &mutable Slice<UInt8>, out: Out, text: &Slice<UInt8>) -> Out
-    imports J = Json, U = Utf8 effects { write(output), read(text) }
+    effects { write(output), read(text) }
     requires out.at <= output.len
     ensures result.at <= output.len
     terminates
@@ -57,4 +59,76 @@ function put_string(output: &mutable Slice<UInt8>, out: Out, text: &Slice<UInt8>
         offset = step.next
     }
     put(output, current, &"\"")
+}
+
+// Start a reply: the envelope and the request's own id, copied byte for byte.
+// An error for a line whose id cannot be trusted is given an empty id and carries none.
+function open_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>) -> Out
+    effects { write(output), read(id) }
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable out = put(output, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\"")
+    if id.len > 0 {
+        out = put(output, out, &",\"id\":")
+        out = put(output, out, id)
+    }
+    out
+}
+
+// The length of a finished reply, or zero when it did not fit and must not be sent.
+function finish(out: Out) -> UnsignedWord
+    ensures result <= out.at
+    terminates
+{
+    if out.full { 0 } else { out.at }
+}
+
+// The JSON-RPC errors this server answers with.
+enum Refusal { ParseError, InvalidRequest, UnknownMethod, InvalidParams }
+
+function error_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, refusal: Refusal,
+    message: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(id), read(message) }
+    ensures result <= output.len
+    terminates
+{
+    let mutable out = open_reply(output, id)
+    out = put(output, out, &",\"error\":{\"code\":")
+    out = match refusal {
+        ParseError => put(output, out, &"-32700"),
+        InvalidRequest => put(output, out, &"-32600"),
+        UnknownMethod => put(output, out, &"-32601"),
+        InvalidParams => put(output, out, &"-32602"),
+    }
+    out = put(output, out, &",\"message\":\"")
+    out = put(output, out, message)
+    out = put(output, out, &"\"}}")
+    finish(out)
+}
+
+// The name and version this server reports about itself.
+function put_server_info(output: &mutable Slice<UInt8>, out: Out) -> Out
+    effects { write(output) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+    terminates
+{
+    put(output, out, &"{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}")
+}
+
+// Start a successful reply. A 2026-07-28 reply names its result type and the server.
+function open_result(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool) -> Out
+    effects { write(output), read(id) }
+    ensures result.at <= output.len
+    terminates
+{
+    let mutable out = open_reply(output, id)
+    out = put(output, out, &",\"result\":{")
+    if modern {
+        out = put(output, out, &"\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":")
+        out = put_server_info(output, out)
+        out = put(output, out, &"},")
+    }
+    out
 }
