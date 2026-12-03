@@ -1,0 +1,77 @@
+// Lines that are not requests: text that is not JSON, JSON that is not a
+// message, and messages that need no answer.
+
+function check_not_json() -> UInt8 {
+    if rejected(&"not json", &"-32700", &"Parse error") == false { return 90 }
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":21", &"-32700", &"Parse error") == false { return 91 }
+    // One line holds one message, with nothing after it.
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"} x", &"-32700", &"Parse error") == false {
+        return 92
+    }
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}",
+        &"-32700", &"Parse error") == false
+    { return 93 }
+    // Half of a surrogate pair is not a character.
+    if rejected(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":\"\\ud83d\"}}}",
+        &"-32700", &"Parse error") == false
+    { return 94 }
+
+    // Space around a message is allowed. A client that ends lines with CR LF leaves a CR behind.
+    if replies(&" {\"jsonrpc\" : \"2.0\" , \"id\" : 1 , \"method\" : \"ping\"} \r",
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}") == false
+    { return 95 }
+    if no_reply(&"") == false { return 96 }
+    if no_reply(&" \t\r") == false { return 97 }
+    0
+}
+
+function check_not_messages() -> UInt8 {
+    // Batches were removed from MCP, and a message is always an object.
+    if rejected(&"[{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"ping\"}]", &"-32600", &"Invalid Request") == false {
+        return 100
+    }
+    if rejected(&"5", &"-32600", &"Invalid Request") == false { return 101 }
+    if rejected(&"\"ping\"", &"-32600", &"Invalid Request") == false { return 102 }
+    if rejected(&"{}", &"-32600", &"Invalid Request") == false { return 103 }
+
+    // An id is a string or a number. Any other id is not echoed.
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}", &"-32600", &"Invalid Request") == false {
+        return 104
+    }
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}", &"-32600", &"Invalid Request") == false {
+        return 105
+    }
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":[1],\"method\":\"ping\"}", &"-32600", &"Invalid Request") == false {
+        return 106
+    }
+    if rejected(&"{\"jsonrpc\":\"2.0\",\"id\":{\"a\":1},\"method\":\"ping\"}", &"-32600", &"Invalid Request") == false {
+        return 107
+    }
+
+    // An id is echoed exactly as the client wrote it.
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":-7,\"method\":\"ping\"}", &"{\"jsonrpc\":\"2.0\",\"id\":-7,\"result\":{}}") == false {
+        return 108
+    }
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":1.50,\"method\":\"ping\"}", &"{\"jsonrpc\":\"2.0\",\"id\":1.50,\"result\":{}}")
+        == false
+    { return 109 }
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\\u00e9\",\"method\":\"ping\"}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\\u00e9\",\"result\":{}}") == false
+    { return 110 }
+
+    // A message with an id and no usable method.
+    if fails(&"{\"id\":1}", &"-32600", &"Invalid Request") == false { return 111 }
+    if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":5}", &"-32600", &"Invalid Request") == false { return 112 }
+
+    // A reply to something this server never asked needs no answer.
+    if no_reply(&"{\"jsonrpc\":\"2.0\",\"id\":24,\"result\":{}}") == false { return 113 }
+    if no_reply(&"{\"jsonrpc\":\"2.0\",\"id\":24,\"error\":{\"code\":1,\"message\":\"x\"}}") == false { return 114 }
+
+    // Only the members of the message itself are read as id and method.
+    if reply_ends(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"id\":9,\"method\":\"ping\",\"result\":{}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[", &"}]}}", 1477) == false
+    { return 115 }
+    0
+}

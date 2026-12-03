@@ -1,0 +1,89 @@
+// The four tools. `text` and `answer` are spelled the way they appear inside a JSON string.
+
+// Call `tool` on `text`. The reply must carry `answer`, as a success or as a tool failure.
+function tool_replies(tool: &Slice<UInt8>, text: &Slice<UInt8>, answer: &Slice<UInt8>, failed: Bool) -> Bool
+    effects { read(tool), read(text), read(answer) }
+{
+    let mutable request: [UInt8; 512] = [0; 512]
+    let mutable asked = put(&mutable request, Out { at: 0, full: false },
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"")
+    asked = put(&mutable request, asked, tool)
+    asked = put(&mutable request, asked, &"\",\"arguments\":{\"text\":\"")
+    asked = put(&mutable request, asked, text)
+    asked = put(&mutable request, asked, &"\"}}}")
+    let mutable expected: [UInt8; 512] = [0; 512]
+    let mutable wanted = put(&mutable expected, Out { at: 0, full: false },
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"")
+    wanted = put(&mutable expected, wanted, answer)
+    if failed {
+        wanted = put(&mutable expected, wanted, &"\"}],\"isError\":true}}")
+    } else {
+        wanted = put(&mutable expected, wanted, &"\"}],\"isError\":false}}")
+    }
+    asked.full == false and wanted.full == false and replies(&request[0..asked.at], &expected[0..wanted.at])
+}
+
+function tool_answers(tool: &Slice<UInt8>, text: &Slice<UInt8>, answer: &Slice<UInt8>) -> Bool
+    effects { read(tool), read(text), read(answer) }
+{
+    tool_replies(tool, text, answer, false)
+}
+
+function tool_refuses(tool: &Slice<UInt8>, text: &Slice<UInt8>, message: &Slice<UInt8>) -> Bool
+    effects { read(tool), read(text), read(message) }
+{
+    tool_replies(tool, text, message, true)
+}
+
+function check_tool_answers() -> UInt8 {
+    if tool_answers(&"sha256", &"hello world", &"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
+        == false
+    { return 40 }
+    if tool_answers(&"crc32", &"hello world", &"0d4a1185") == false { return 41 }
+    if tool_answers(&"base64_encode", &"user:pass", &"dXNlcjpwYXNz") == false { return 42 }
+    if tool_answers(&"base64_decode", &"dXNlcjpwYXNz", &"user:pass") == false { return 43 }
+
+    // The published check values for both algorithms.
+    if tool_answers(&"sha256", &"abc", &"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == false {
+        return 44
+    }
+    if tool_answers(&"crc32", &"123456789", &"cbf43926") == false { return 45 }
+
+    // Empty text is text.
+    if tool_answers(&"sha256", &"", &"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == false {
+        return 46
+    }
+    if tool_answers(&"crc32", &"", &"00000000") == false { return 47 }
+    if tool_answers(&"base64_encode", &"", &"") == false { return 48 }
+    if tool_answers(&"base64_decode", &"", &"") == false { return 49 }
+    check_tool_text()
+}
+
+// Text is hashed as the characters the client meant, not as the bytes of its JSON spelling.
+function check_tool_text() -> UInt8 {
+    // "café 😀", spelled with escapes, spelled directly, and decoded from Base64.
+    if tool_answers(&"base64_encode", &"caf\\u00e9 \\ud83d\\ude00", &"Y2Fmw6kg8J+YgA==") == false { return 50 }
+    if tool_answers(&"base64_encode", &"café 😀", &"Y2Fmw6kg8J+YgA==") == false { return 51 }
+    if tool_answers(&"base64_decode", &"Y2Fmw6kg8J+YgA==", &"café 😀") == false { return 52 }
+    if tool_answers(&"sha256", &"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\\n",
+        &"150ed7cc68ded4e82ee95f491c91eb354972318b62c9c6f6e93d2a6d48972369") == false
+    { return 53 }
+
+    // Decoded text is escaped again on the way out: "Hi", a newline, a tab, and a quoted q.
+    if tool_answers(&"base64_decode", &"SGkKCSJxIg==", &"Hi\\u000a\\u0009\\\"q\\\"") == false { return 54 }
+
+    // Member names and the tool name may be escaped too.
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":\"six\",\"method\":\"tools\\/call\",\"params\":{\"n\\u0061me\":\"sha\\u0032\\u00356\",\"arguments\":{\"te\\u0078t\":\"abc\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":\"six\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}],\"isError\":false}}")
+        == false
+    { return 55 }
+
+    // Other arguments are ignored, arguments may come before the name, and the last "text" wins.
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"other\":\"x\",\"text\":\"a\",\"text\":\"abc\"},\"name\":\"sha256\"}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}],\"isError\":false}}")
+        == false
+    { return 56 }
+    0
+}

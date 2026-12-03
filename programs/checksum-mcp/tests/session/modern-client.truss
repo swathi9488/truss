@@ -1,0 +1,61 @@
+// A 2026-07-28 client. There is no handshake: every request names the protocol
+// version and the client's capabilities in params._meta, and every result says
+// that it is complete and which server wrote it.
+
+function check_modern_client() -> UInt8 {
+    let discover = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if replies(&discover,
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"supportedVersions\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3600000,\"cacheScope\":\"public\"}}")
+        == false
+    { return 20 }
+
+    // The tool list carries caching hints in this version.
+    let list = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if reply_ends(&list,
+        &"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"tools\":[{\"name\":\"sha256\"",
+        &":true,\"openWorldHint\":false}}],\"ttlMs\":3600000,\"cacheScope\":\"public\"}}", 1628) == false
+    { return 21 }
+
+    let call = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":\"hello world\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if replies(&call,
+        &"{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"content\":[{\"type\":\"text\",\"text\":\"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\"}],\"isError\":false}}")
+        == false
+    { return 22 }
+
+    // The members of params may come in any order.
+    let meta_first = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"},\"arguments\":{\"text\":\"hello world\"},\"name\":\"crc32\"}}"
+    if replies(&meta_first,
+        &"{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}},\"content\":[{\"type\":\"text\",\"text\":\"0d4a1185\"}],\"isError\":false}}")
+        == false
+    { return 23 }
+
+    let notification = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if no_reply(&notification) == false { return 24 }
+    check_modern_refusals()
+}
+
+function check_modern_refusals() -> UInt8 {
+    // A version this server does not speak is refused with the list of those it does.
+    let future = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2030-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if replies(&future,
+        &"{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"],\"requested\":\"2030-01-01\"}}}")
+        == false
+    { return 25 }
+
+    // The client's capabilities must be present and must be an object.
+    let absent = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}"
+    if fails(&absent, &"-32602", &"Missing io.modelcontextprotocol/clientCapabilities in params._meta") == false {
+        return 26
+    }
+    let array = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":[]}}}"
+    if fails(&array, &"-32602", &"Missing io.modelcontextprotocol/clientCapabilities in params._meta") == false {
+        return 27
+    }
+
+    // initialize and ping were removed in 2026-07-28.
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if fails(&ping, &"-32601", &"Method not found") == false { return 28 }
+    let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    if fails(&initialize, &"-32601", &"Method not found") == false { return 29 }
+    0
+}

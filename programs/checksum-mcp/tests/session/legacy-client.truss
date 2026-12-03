@@ -1,0 +1,57 @@
+// A client from before 2026-07-28. It opens with initialize, which settles the
+// protocol version once, and then calls methods without naming a version again.
+
+// Offer `offered` in initialize and expect the server to choose `chosen`.
+function negotiates(offered: &Slice<UInt8>, chosen: &Slice<UInt8>) -> Bool effects { read(offered), read(chosen) } {
+    let mutable request: [UInt8; 256] = [0; 256]
+    let mutable asked = put(&mutable request, Out { at: 0, full: false },
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"")
+    asked = put(&mutable request, asked, offered)
+    asked = put(&mutable request, asked, &"\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}")
+    let mutable expected: [UInt8; 256] = [0; 256]
+    let mutable wanted = put(&mutable expected, Out { at: 0, full: false },
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"")
+    wanted = put(&mutable expected, wanted, chosen)
+    wanted = put(&mutable expected, wanted,
+        &"\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}}}")
+    asked.full == false and wanted.full == false and replies(&request[0..asked.at], &expected[0..wanted.at])
+}
+
+function check_legacy_client() -> UInt8 {
+    // The server speaks three older versions and answers any other offer with its newest of them.
+    if negotiates(&"2025-11-25", &"2025-11-25") == false { return 1 }
+    if negotiates(&"2025-06-18", &"2025-06-18") == false { return 2 }
+    if negotiates(&"2024-11-05", &"2024-11-05") == false { return 3 }
+    if negotiates(&"1999-01-01", &"2025-11-25") == false { return 4 }
+    if negotiates(&"2026-07-28", &"2025-11-25") == false { return 5 }
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"checksum-mcp\",\"version\":\"1.0.0\"}}}")
+        == false
+    { return 6 }
+
+    // A notification has no id and is never answered.
+    if no_reply(&"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == false { return 7 }
+    if no_reply(&"{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}") == false { return 8 }
+
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", &"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}") == false {
+        return 9
+    }
+    if reply_ends(&"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"sha256\"",
+        &"\"text\"]},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}]}}", 1477) == false
+    { return 10 }
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":\"hello world\"}}}",
+        &"{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\"}],\"isError\":false}}")
+        == false
+    { return 11 }
+
+    // server/discover belongs to 2026-07-28, where the request itself names the version.
+    if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\"}", &"-32602",
+        &"Missing io.modelcontextprotocol/protocolVersion in params._meta") == false
+    { return 12 }
+    if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\"}", &"-32601", &"Method not found") == false {
+        return 13
+    }
+    0
+}

@@ -1,0 +1,74 @@
+// Checks shared by the cases in this package. Each one hands a single line to the
+// message handler with a fresh output buffer and compares what comes back.
+
+const REPLY_SPACE: UnsignedWord = 4096
+
+// The output buffer starts full of this byte, so a write past the reply shows.
+const UNTOUCHED: UInt8 = '*'
+
+// The reply to `request` is exactly `reply`, and nothing is written after it.
+function replies(request: &Slice<UInt8>, reply: &Slice<UInt8>) -> Bool effects { read(request), read(reply) } {
+    let mutable output: [UInt8; REPLY_SPACE] = [UNTOUCHED; REPLY_SPACE]
+    let written = respond(request, &mutable output)
+    written < output.len and output[written] == UNTOUCHED and equal_bytes(&output[0..written], reply)
+}
+
+function no_reply(request: &Slice<UInt8>) -> Bool effects { read(request) } {
+    replies(request, &"")
+}
+
+// For a reply too long to spell out: check its length and both of its ends.
+function reply_ends(request: &Slice<UInt8>, start: &Slice<UInt8>, end: &Slice<UInt8>, length: UnsignedWord) -> Bool
+    effects { read(request), read(start), read(end) }
+{
+    let mutable output: [UInt8; REPLY_SPACE] = [UNTOUCHED; REPLY_SPACE]
+    let written = respond(request, &mutable output)
+    if written != length or written >= output.len or output[written] != UNTOUCHED { return false }
+    if start.len > written or end.len > written { return false }
+    equal_bytes(&output[0..start.len], start) and equal_bytes(&output[written - end.len..written], end)
+}
+
+// The request, which has id 1, is refused with this JSON-RPC error.
+function fails(request: &Slice<UInt8>, code: &Slice<UInt8>, message: &Slice<UInt8>) -> Bool
+    effects { read(request), read(code), read(message) }
+{
+    error_replies(request, &",\"id\":1", code, message)
+}
+
+// The line is refused before its id can be trusted, so the error carries none.
+function rejected(request: &Slice<UInt8>, code: &Slice<UInt8>, message: &Slice<UInt8>) -> Bool
+    effects { read(request), read(code), read(message) }
+{
+    error_replies(request, &"", code, message)
+}
+
+function error_replies(request: &Slice<UInt8>, id: &Slice<UInt8>, code: &Slice<UInt8>, message: &Slice<UInt8>) -> Bool
+    effects { read(request), read(id), read(code), read(message) }
+{
+    let mutable expected: [UInt8; 256] = [0; 256]
+    let mutable wanted = put(&mutable expected, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\"")
+    wanted = put(&mutable expected, wanted, id)
+    wanted = put(&mutable expected, wanted, &",\"error\":{\"code\":")
+    wanted = put(&mutable expected, wanted, code)
+    wanted = put(&mutable expected, wanted, &",\"message\":\"")
+    wanted = put(&mutable expected, wanted, message)
+    wanted = put(&mutable expected, wanted, &"\"}}")
+    wanted.full == false and replies(request, &expected[0..wanted.at])
+}
+
+// Write `bytes` to `output` `count` times.
+function repeat(output: &mutable Slice<UInt8>, out: Out, bytes: &Slice<UInt8>, count: UnsignedWord) -> Out
+    effects { write(output), read(bytes) }
+    requires out.at <= output.len
+    ensures result.at <= output.len
+{
+    let mutable next = out
+    let mutable done: UnsignedWord = 0
+    while done < count
+        invariant next.at <= output.len
+    {
+        next = put(output, next, bytes)
+        done = done + 1
+    }
+    next
+}

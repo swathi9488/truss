@@ -1,0 +1,58 @@
+// Two kinds of failure. A tool that cannot do what was asked answers with an
+// ordinary result marked isError, which the model reads. A call the server
+// cannot route at all is a JSON-RPC error, which the client reads.
+
+function check_tool_failures() -> UInt8 {
+    if tool_refuses(&"base64_decode", &"not base64!", &"The text is not valid padded Base64.") == false { return 70 }
+    if tool_refuses(&"base64_decode", &"QUJD*", &"The text is not valid padded Base64.") == false { return 71 }
+    if tool_refuses(&"base64_decode", &"QUJ", &"The text is not valid padded Base64.") == false { return 72 }
+    // "/w==" is the single byte 255, which is not UTF-8.
+    if tool_refuses(&"base64_decode", &"/w==",
+        &"The decoded bytes are not UTF-8 text, so they cannot be returned as text.") == false
+    { return 73 }
+
+    let required = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"The \\\"text\\\" argument is required and must be a string.\"}],\"isError\":true}}"
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":5}}}",
+        &required) == false
+    { return 74 }
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{}}}",
+        &required) == false
+    { return 75 }
+    if replies(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\"}}", &required)
+        == false
+    { return 76 }
+    // Only params.arguments.text counts. A "text" somewhere deeper is not the argument.
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"nested\":{\"text\":\"abc\"}}}}",
+        &required) == false
+    { return 77 }
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":[{\"text\":\"abc\"}]}}",
+        &required) == false
+    { return 78 }
+    check_unroutable_calls()
+}
+
+function check_unroutable_calls() -> UInt8 {
+    if fails(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"md5\",\"arguments\":{\"text\":\"x\"}}}",
+        &"-32602", &"Unknown tool") == false
+    { return 79 }
+    // Tool names are matched exactly.
+    if fails(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"SHA256\",\"arguments\":{\"text\":\"x\"}}}",
+        &"-32602", &"Unknown tool") == false
+    { return 80 }
+    if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"text\":\"x\"}}}",
+        &"-32602", &"Missing tool name") == false
+    { return 81 }
+    if fails(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":5,\"arguments\":{\"text\":\"x\"}}}",
+        &"-32602", &"Missing tool name") == false
+    { return 82 }
+    if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}", &"-32602", &"Missing tool name") == false {
+        return 83
+    }
+    0
+}

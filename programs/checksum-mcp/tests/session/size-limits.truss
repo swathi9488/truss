@@ -1,0 +1,85 @@
+// The largest inputs the handler accepts and the first ones it refuses. The
+// limit on the length of a line belongs to main.truss, which this package
+// replaces, so tests/check.py checks that one against the built program.
+
+// Send a ping whose id is a string of `length` bytes, quotes included.
+function echoes_id(length: UnsignedWord) -> Bool requires length >= 2 {
+    let mutable request: [UInt8; 512] = [0; 512]
+    let mutable asked = put(&mutable request, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\",\"id\":\"")
+    asked = repeat(&mutable request, asked, &"i", length - 2)
+    asked = put(&mutable request, asked, &"\",\"method\":\"ping\"}")
+    let mutable expected: [UInt8; 512] = [0; 512]
+    let mutable wanted = put(&mutable expected, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\",\"id\":\"")
+    wanted = repeat(&mutable expected, wanted, &"i", length - 2)
+    wanted = put(&mutable expected, wanted, &"\",\"result\":{}}")
+    asked.full == false and wanted.full == false and replies(&request[0..asked.at], &expected[0..wanted.at])
+}
+
+// Send a ping whose params are arrays nested until the message is `depth` levels deep.
+function nested_reply_is(depth: UnsignedWord, reply: &Slice<UInt8>) -> Bool effects { read(reply) } requires depth >= 1 {
+    let mutable request: [UInt8; 512] = [0; 512]
+    let mutable asked = put(&mutable request, Out { at: 0, full: false },
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":")
+    asked = repeat(&mutable request, asked, &"[", depth - 1)
+    asked = repeat(&mutable request, asked, &"]", depth - 1)
+    asked = put(&mutable request, asked, &"}")
+    asked.full == false and replies(&request[0..asked.at], reply)
+}
+
+// Call a method whose name is `length` letters long.
+function long_method_fails(length: UnsignedWord) -> Bool {
+    let mutable request: [UInt8; 512] = [0; 512]
+    let mutable asked = put(&mutable request, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"")
+    asked = repeat(&mutable request, asked, &"m", length)
+    asked = put(&mutable request, asked, &"\"}")
+    asked.full == false and fails(&request[0..asked.at], &"-32601", &"Method not found")
+}
+
+function check_input_limits() -> UInt8 {
+    // An id of up to 128 bytes is echoed. A longer one is refused and not echoed.
+    if echoes_id(2) == false { return 120 }
+    if echoes_id(128) == false { return 121 }
+    let mutable long_id: [UInt8; 512] = [0; 512]
+    let mutable asked = put(&mutable long_id, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\",\"id\":\"")
+    asked = repeat(&mutable long_id, asked, &"i", 127)
+    asked = put(&mutable long_id, asked, &"\",\"method\":\"ping\"}")
+    if asked.full or rejected(&long_id[0..asked.at], &"-32600", &"Invalid Request") == false { return 122 }
+
+    // A message may be 32 levels deep.
+    if nested_reply_is(32, &"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}") == false { return 123 }
+    if nested_reply_is(33, &"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}") == false {
+        return 124
+    }
+
+    // A name too long to be one this server knows is simply not known.
+    if long_method_fails(300) == false { return 125 }
+    0
+}
+
+// The handler never writes more than the buffer it is given can hold.
+function check_output_limits() -> UInt8 {
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
+    let pong = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+
+    // A reply that fits exactly is written. One byte less and nothing is.
+    let mutable exact: [UInt8; 36] = [0; 36]
+    if respond(&ping, &mutable exact) != pong.len or equal_bytes(&exact, &pong) == false { return 130 }
+    let mutable short: [UInt8; 36] = [UNTOUCHED; 36]
+    if respond(&ping, &mutable short[0..35]) != 0 or short[35] != UNTOUCHED { return 131 }
+    let mutable none: [UInt8; 1] = [UNTOUCHED; 1]
+    if respond(&ping, &mutable none[0..0]) != 0 or none[0] != UNTOUCHED { return 132 }
+
+    // A tool answer that does not fit is replaced by a failure that does. 3,072 letters
+    // are 4,096 Base64 digits, which alone fill the buffer. The abandoned answer may
+    // be left behind after the reply, so only the reply itself is compared.
+    let mutable request: [UInt8; 3200] = [0; 3200]
+    let mutable asked = put(&mutable request, Out { at: 0, full: false },
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"base64_encode\",\"arguments\":{\"text\":\"")
+    asked = repeat(&mutable request, asked, &"a", 3072)
+    asked = put(&mutable request, asked, &"\"}}}")
+    let too_large = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"The result is too large to return.\"}],\"isError\":true}}"
+    let mutable output: [UInt8; REPLY_SPACE] = [0; REPLY_SPACE]
+    let written = respond(&request[0..asked.at], &mutable output)
+    if asked.full or written != too_large.len or equal_bytes(&output[0..written], &too_large) == false { return 133 }
+    0
+}
