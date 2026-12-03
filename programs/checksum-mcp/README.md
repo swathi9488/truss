@@ -59,6 +59,7 @@ Only [`main.truss`](main.truss) performs I/O. It reads standard input and writes
 - No proof ties a reply to the protocol. The session case, the client run and the reference comparison below cover that by example.
 - The SHA-256 and CRC-32 results rest on the library providers' own contracts. [SHA-256](../../library/crypto/sha256/README.md) · [CRC-32](../../library/hash/crc32/README.md)
 - `main.truss` has no termination claim, since it loops until its input closes. Its buffer indexing is checked when it runs.
+- The reader does not prove that the positions it records lie inside the line. `field` in [`request.truss`](request.truss) checks a position each time one is used and reads a position outside the line as an absent field. Stating the fact for five positions through the reader's loop exhausted the proof-search budget.
 
 ## Protocol coverage
 
@@ -71,6 +72,8 @@ The server answers both generations of MCP clients on the same process and decid
 
 ## Limits
 
+Every fixed size is a named constant in [`limits.truss`](limits.truss).
+
 - A message is at most 65,536 bytes. A longer line gets a -32600 reply without an id.
 - A reply is at most 131,072 bytes. A tool result that would exceed it comes back as a tool error.
 - JSON nesting is at most 32 levels, and a deeper message gets -32700. An id is at most 128 bytes, and a longer one gets -32600.
@@ -81,22 +84,50 @@ The server answers both generations of MCP clients on the same process and decid
 truss test programs/checksum-mcp
 ```
 
-`session` runs `respond` on 29 fixed requests and compares each reply byte for byte, including the byte after the reply. `session-replay` replays its proof receipt. `stray-write` checks that a handler writing to standard output is rejected with `source.undeclared-effect`.
+`session` runs 125 cases and exits with the number of the first one that fails. Most hand one line to `respond` and compare the reply byte for byte, including the byte after the reply. Each file in [`tests/session`](tests/session) covers one subject.
 
-Outside the suite, the same build was driven by the official MCP Python SDK client (2.3.0) in its `legacy`, `auto` and `2026-07-28` modes, with every tool result compared against Python's `hashlib`, `zlib` and `base64`. It also answered 20,000 malformed and random lines with well-formed replies and a clean exit. These runs used x86-64 Linux. The package passes `truss check` for `aarch64-apple-darwin` and `aarch64-unknown-linux-gnu`, and those executables have not been run.
+| File | Cases | What it covers |
+| --- | --- | --- |
+| [`legacy-client.truss`](tests/session/legacy-client.truss) | 1 to 13 | A client that opens with `initialize`, and which version it is given. |
+| [`modern-client.truss`](tests/session/modern-client.truss) | 20 to 30 | A 2026-07-28 client, and the requests that version refuses. |
+| [`tool-calls.truss`](tests/session/tool-calls.truss) | 40 to 56 | The four tools, empty text, escaped and non-ASCII text, and member order. |
+| [`tool-failures.truss`](tests/session/tool-failures.truss) | 70 to 84 | Tools that cannot answer, and calls that cannot be routed. |
+| [`not-requests.truss`](tests/session/not-requests.truss) | 90 to 115 | Lines that are not JSON, not messages, or need no answer. |
+| [`size-limits.truss`](tests/session/size-limits.truss) | 120 to 133 | The longest id, the deepest message, and replies that just fit or do not. |
+| [`pieces.truss`](tests/session/pieces.truss) | 140 to 188 | The reader, the text helpers, the reply writer and the tools, called directly. |
+
+`session-replay` replays the proof receipt of that package. `stray-write` checks that a handler writing to standard output is rejected with `source.undeclared-effect`.
+
+[`tests/check.py`](tests/check.py) starts the built program and compares it with a Python model that shares no code with it. It calls every tool on 309 texts in both generations of the protocol and checks the answers against `hashlib`, `zlib` and `base64`. It also checks the 65,536-byte line limit, which belongs to `main.truss` and so is out of reach of the Truss cases.
+
+```sh
+truss build programs/checksum-mcp -o /tmp/checksum-mcp
+python3 programs/checksum-mcp/tests/check.py /tmp/checksum-mcp
+```
+
+Outside the repository, the same build was driven by the official MCP Python SDK client (2.3.0) in its `legacy`, `auto` and `2026-07-28` modes. It also answered 20,000 malformed and random lines with well-formed replies and a clean exit. These runs used x86-64 Linux. The package passes `truss check` for `aarch64-apple-darwin` and `aarch64-unknown-linux-gnu` on both compilers, and those executables were not part of these runs.
 
 ## Reading order
 
 | File | What it holds |
 | --- | --- |
-| [`main.truss`](main.truss) | The read loop: split standard input into lines, answer each, write the reply. |
-| [`server.truss`](server.truss) | `respond` and `dispatch`: decide what a message is and build its reply. |
+| [`main.truss`](main.truss) | The read loop: split standard input into lines, answer each, write the reply. The only file that performs I/O. |
+| [`server.truss`](server.truss) | `respond`: decide what a line is and which generation of the protocol answers it. |
 | [`request.truss`](request.truss) | Walk the JSON tokens of one message and note where its fields are. |
-| [`tools.truss`](tools.truss) | The four tools, and undoing JSON string escapes. |
-| [`reply.truss`](reply.truss) | Write bytes and JSON strings into the reply buffer. |
+| [`methods.truss`](methods.truss) | `initialize`, `ping`, `tools/list` and `server/discover`, and the reply to each. |
+| [`call.truss`](call.truss) | `tools/call`: decode the text, run the tool, reply with its answer or its failure. |
+| [`tools.truss`](tools.truss) | The four tools: their names, their descriptions, and what they compute. |
+| [`reply.truss`](reply.truss) | Write bytes, JSON strings and the JSON-RPC envelope into the reply buffer. |
+| [`text.truss`](text.truss) | Compare a JSON string with a name, and undo a JSON string's escapes. |
+| [`limits.truss`](limits.truss) | Every fixed size, with the reason for its value. |
 
 ## Notes for maintainers
 
-- `main.truss` uses `Files.read_input` because the `read_byte` built-in is rejected for `x86_64-unknown-linux-gnu` with "unsupported checked core operation or ABI". With `read_byte` and `write_byte`, `main` could declare `read_stdin` and `write_stdout` in place of `host_io`.
-- A record field named `version` and a record of 16 or more scalar slots are both rejected with "invalid or recursive aggregate layout". `Request` is sized to fit.
+These are limits of the toolchain that shaped the code. Each one is documented or reported by the compiler. None is a defect.
+
+- `main.truss` reads through `Files.read_input` because the `read_byte` built-in is outside the supported subset for `x86_64-unknown-linux-gnu`. On a target that has it, `main` could declare `read_stdin` and `write_stdout` in place of `host_io`.
+- A local record holds at most 15 words, and `Request` uses all 15. `version` is a reserved word, so the field that holds the protocol version is named `protocol`. [Native code](../../docs/compiler/native-code.md)
+- An array cannot hold enum values, so the reader keeps the names that lead to a value in the `Path` record.
+- A program cannot declare a model predicate, so a fact about a record has to be spelled out wherever it is required.
 - Small wrappers such as `next_token` and `text_step` restate the few facts a caller needs from a large library postcondition. Without them the callers exhaust the proof-search budget.
+- Each package keeps one `package.lock`. To regenerate it after changing a manifest, copy the package outside the repository and run `truss lock --offline --target aarch64-apple-darwin` there. Inside the repository the command writes a development lock instead.
