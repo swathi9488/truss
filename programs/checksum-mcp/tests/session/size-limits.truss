@@ -78,7 +78,7 @@ function check_output_limits() -> UInt8 {
     asked = repeat(&mutable request, asked, &"a", 3072)
     asked = put(&mutable request, asked, &"\"}}}")
     let too_large = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"The result is too large to return.\"}],\"isError\":true}}"
-    let mutable output: [UInt8; REPLY_SPACE] = [0; REPLY_SPACE]
+    let mutable output: [UInt8; CASE_SPACE] = [0; CASE_SPACE]
     let written = respond(&request[0..asked.at], &mutable output)
     if asked.full or written != too_large.len or equal_bytes(&output[0..written], &too_large) == false { return 133 }
     0

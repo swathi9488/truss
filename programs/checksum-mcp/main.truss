@@ -4,14 +4,11 @@
 // standard input. Each reply goes to standard output on one line. The program
 // ends when its input closes. This file is the only one that performs I/O.
 
-const LINE_LIMIT: UnsignedWord = 65536
-const REPLY_LIMIT: UnsignedWord = 131072
-
 // Answer one line and write the reply, if it needs one, in a single write.
 function answer(line: &Slice<UInt8>, too_long: Bool, reply: &mutable Slice<UInt8>) -> Bool
     imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
     effects { host_io, read(line), read(reply), write(reply) }
-    requires reply.len == 131073
+    requires reply.len == REPLY_SPACE
 {
     if too_long {
         return F.write_all_output(&"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Request too large\"}}\n")
@@ -26,9 +23,9 @@ function main() -> UInt8
     imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
     effects { host_io }
 {
-    let mutable chunk: [UInt8; 4096] = [0; 4096]
-    let mutable line: [UInt8; 65536] = [0; 65536]
-    let mutable reply: [UInt8; 131073] = [0; 131073]
+    let mutable chunk: [UInt8; CHUNK_SIZE] = [0; CHUNK_SIZE]
+    let mutable line: [UInt8; LINE_LIMIT] = [0; LINE_LIMIT]
+    let mutable reply: [UInt8; REPLY_SPACE] = [0; REPLY_SPACE]
     let mutable length: UnsignedWord = 0
     let mutable too_long = false
     while true {

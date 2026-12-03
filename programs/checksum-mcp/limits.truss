@@ -1,0 +1,29 @@
+// Every fixed size in the server.
+
+// The longest line the server reads. A longer one is answered with an error.
+const LINE_LIMIT: UnsignedWord = 65536
+
+// The longest reply the server writes. The buffer has room for the newline that ends it.
+const REPLY_LIMIT: UnsignedWord = 131072
+const REPLY_SPACE: UnsignedWord = REPLY_LIMIT + 1
+
+// A tool's text argument once its JSON escapes are undone. Undoing an escape
+// never adds bytes, so the text is no longer than the line it came from.
+const TEXT_LIMIT: UnsignedWord = LINE_LIMIT
+
+// A tool's answer before it is written as a JSON string. Base64 is the longest:
+// four digits for every three bytes of text, rounded up.
+const ANSWER_LIMIT: UnsignedWord = (TEXT_LIMIT + 2) / 3 * 4
+
+// The longest id that is echoed in a reply, in bytes as the client wrote it.
+const ID_LIMIT: UnsignedWord = 128
+
+// The longest member, method or tool name that is compared with the names this
+// server knows. A longer one is treated as unknown.
+const NAME_LIMIT: UnsignedWord = 256
+
+// How deep the values of one message may nest.
+const DEPTH_LIMIT: UnsignedWord = 32
+
+// How much input is asked for at a time.
+const CHUNK_SIZE: UnsignedWord = 4096

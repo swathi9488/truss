@@ -1,14 +1,14 @@
 // Checks shared by the cases in this package. Each one hands a single line to the
 // message handler with a fresh output buffer and compares what comes back.
 
-const REPLY_SPACE: UnsignedWord = 4096
+const CASE_SPACE: UnsignedWord = 4096
 
 // The output buffer starts full of this byte, so a write past the reply shows.
 const UNTOUCHED: UInt8 = '*'
 
 // The reply to `request` is exactly `reply`, and nothing is written after it.
 function replies(request: &Slice<UInt8>, reply: &Slice<UInt8>) -> Bool effects { read(request), read(reply) } {
-    let mutable output: [UInt8; REPLY_SPACE] = [UNTOUCHED; REPLY_SPACE]
+    let mutable output: [UInt8; CASE_SPACE] = [UNTOUCHED; CASE_SPACE]
     let written = respond(request, &mutable output)
     written < output.len and output[written] == UNTOUCHED and equal_bytes(&output[0..written], reply)
 }
@@ -21,7 +21,7 @@ function no_reply(request: &Slice<UInt8>) -> Bool effects { read(request) } {
 function reply_ends(request: &Slice<UInt8>, start: &Slice<UInt8>, end: &Slice<UInt8>, length: UnsignedWord) -> Bool
     effects { read(request), read(start), read(end) }
 {
-    let mutable output: [UInt8; REPLY_SPACE] = [UNTOUCHED; REPLY_SPACE]
+    let mutable output: [UInt8; CASE_SPACE] = [UNTOUCHED; CASE_SPACE]
     let written = respond(request, &mutable output)
     if written != length or written >= output.len or output[written] != UNTOUCHED { return false }
     if start.len > written or end.len > written { return false }

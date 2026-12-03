@@ -42,16 +42,24 @@ function finish(out: Out) -> UnsignedWord
     if out.full { 0 } else { out.at }
 }
 
-function error_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, code: &Slice<UInt8>,
+// The JSON-RPC errors this server answers with.
+enum Refusal { ParseError, InvalidRequest, MethodNotFound, InvalidParams }
+
+function error_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, refusal: Refusal,
     message: &Slice<UInt8>) -> UnsignedWord
-    effects { write(output), read(line), read(code), read(message) }
+    effects { write(output), read(line), read(message) }
     requires id.start <= id.end and id.end <= line.len
     ensures result <= output.len
     terminates
 {
     let mutable out = open_reply(output, line, id)
     out = put(output, out, &",\"error\":{\"code\":")
-    out = put(output, out, code)
+    out = match refusal {
+        ParseError => put(output, out, &"-32700"),
+        InvalidRequest => put(output, out, &"-32600"),
+        MethodNotFound => put(output, out, &"-32601"),
+        InvalidParams => put(output, out, &"-32602"),
+    }
     out = put(output, out, &",\"message\":\"")
     out = put(output, out, message)
     out = put(output, out, &"\"}}")
@@ -146,6 +154,53 @@ function tool_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span
     finish(out)
 }
 
+// Tell the model why a tool could not answer.
+function failure_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool,
+    failure: ToolFailure) -> UnsignedWord
+    imports J = Json, U = Utf8 effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    match failure {
+        NotBase64 => tool_reply(output, line, id, modern, &"The text is not valid padded Base64.", true),
+        NotText => tool_reply(output, line, id, modern,
+            &"The decoded bytes are not UTF-8 text, so they cannot be returned as text.", true),
+        AnswerTooLarge => tool_reply(output, line, id, modern, &"The result is too large to return.", true),
+    }
+}
+
+// Run `tool` on the text argument at `text` and reply with its answer.
+function run_call(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool, tool: Tool,
+    text: Span) -> UnsignedWord
+    imports J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    effects { write(output), read(line) }
+    requires id.start <= id.end and id.end <= line.len and text.start <= text.end and text.end <= line.len
+    ensures result <= output.len
+    terminates
+{
+    // A string token is at least its two quotes.
+    if text.end - text.start < 2 {
+        return tool_reply(output, line, id, modern, &"The \"text\" argument is required and must be a string.", true)
+    }
+    let mutable plain: [UInt8; TEXT_LIMIT] = [0; TEXT_LIMIT]
+    let length = match decode_text(&line[text.start..text.end], &mutable plain) {
+        Some(length) => length,
+        None => { return tool_reply(output, line, id, modern, &"The text could not be read.", true) },
+    }
+    let mutable answer: [UInt8; ANSWER_LIMIT] = [0; ANSWER_LIMIT]
+    let failure = match run_tool(tool, &plain[0..length], &mutable answer) {
+        ToolText(count) => {
+            let written = tool_reply(output, line, id, modern, &answer[0..count], false)
+            if written > 0 { return written }
+            AnswerTooLarge
+        },
+        ToolFailed(reason) => reason,
+    }
+    failure_reply(output, line, id, modern, failure)
+}
+
+// Answer tools/call. A call that names no tool this server has is a protocol error.
 function call_tool(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
     imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
     effects { write(output), read(line) }
@@ -154,56 +209,27 @@ function call_tool(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: 
 {
     let id = within(request.id, line)
     let name = within(request.name, line)
-    let text = within(request.text, line)
-    if present(name) == false { return error_reply(output, line, id, &"-32602", &"Missing tool name") }
-    let tool = tool_code(&line[name.start..name.end])
-    if tool == TOOL_UNKNOWN { return error_reply(output, line, id, &"-32602", &"Unknown tool") }
-    if text.end - text.start < 2 {
-        return tool_reply(output, line, id, request.modern,
-            &"The \"text\" argument is required and must be a string.", true)
+    if present(name) == false { return error_reply(output, line, id, InvalidParams, &"Missing tool name") }
+    match tool_named(&line[name.start..name.end]) {
+        Some(tool) => run_call(output, line, id, request.modern, tool, within(request.text, line)),
+        None => error_reply(output, line, id, InvalidParams, &"Unknown tool"),
     }
-
-    let mutable plain: [UInt8; 65536] = [0; 65536]
-    let length = match decode_text(&line[text.start..text.end], &mutable plain) {
-        Some(length) => length,
-        None => { return tool_reply(output, line, id, request.modern, &"The text could not be read.", true) },
-    }
-    let mutable answer: [UInt8; 87384] = [0; 87384]
-    let failure = match run_tool(tool, &plain[0..length], &mutable answer) {
-        ToolText(count) => {
-            let written = tool_reply(output, line, id, request.modern, &answer[0..count], false)
-            if written > 0 { return written }
-            FAILED_TOO_LARGE
-        },
-        ToolFailed(reason) => reason,
-    }
-    if failure == FAILED_NOT_BASE64 {
-        return tool_reply(output, line, id, request.modern, &"The text is not valid padded Base64.", true)
-    }
-    if failure == FAILED_NOT_TEXT {
-        return tool_reply(output, line, id, request.modern,
-            &"The decoded bytes are not UTF-8 text, so they cannot be returned as text.", true)
-    }
-    tool_reply(output, line, id, request.modern, &"The result is too large to return.", true)
 }
 
-const METHOD_OTHER: UInt8 = 0
-const METHOD_INITIALIZE: UInt8 = 1
-const METHOD_PING: UInt8 = 2
-const METHOD_DISCOVER: UInt8 = 3
-const METHOD_LIST: UInt8 = 4
-const METHOD_CALL: UInt8 = 5
+// The methods this server answers. Every other method is MethodOther.
+enum Method { MethodInitialize, MethodPing, MethodDiscover, MethodList, MethodCall, MethodOther }
 
-function method_code(method: &Slice<UInt8>) -> UInt8
-    imports C = JsonCodec effects { read(method) }
+// Find a method from its name as a quoted JSON string.
+function method_named(name: &Slice<UInt8>) -> Method
+    imports C = JsonCodec effects { read(name) }
     terminates
 {
-    if token_is(method, &"tools/call") { return METHOD_CALL }
-    if token_is(method, &"tools/list") { return METHOD_LIST }
-    if token_is(method, &"server/discover") { return METHOD_DISCOVER }
-    if token_is(method, &"initialize") { return METHOD_INITIALIZE }
-    if token_is(method, &"ping") { return METHOD_PING }
-    METHOD_OTHER
+    if token_is(name, &"tools/call") { return MethodCall }
+    if token_is(name, &"tools/list") { return MethodList }
+    if token_is(name, &"server/discover") { return MethodDiscover }
+    if token_is(name, &"initialize") { return MethodInitialize }
+    if token_is(name, &"ping") { return MethodPing }
+    MethodOther
 }
 
 function list_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool) -> UnsignedWord
@@ -291,32 +317,32 @@ function dispatch(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: R
     let id = within(request.id, line)
     let name = within(request.method, line)
     let protocol = within(request.protocol, line)
-    let method = method_code(&line[name.start..name.end])
+    let method = method_named(&line[name.start..name.end])
     if request.modern {
         // A 2026-07-28 client names its version and capabilities on every request.
         if token_is(&line[protocol.start..protocol.end], &"2026-07-28") == false {
             return unsupported_version_reply(output, line, id, protocol)
         }
         if request.capabilities == false {
-            return error_reply(output, line, id, &"-32602",
+            return error_reply(output, line, id, InvalidParams,
                 &"Missing io.modelcontextprotocol/clientCapabilities in params._meta")
         }
-        if method == METHOD_DISCOVER { return discover_reply(output, line, id) }
+        if method == MethodDiscover { return discover_reply(output, line, id) }
     } else {
         // An older client. initialize and ping exist only in its revisions of the protocol.
-        if method == METHOD_INITIALIZE { return initialize_reply(output, line, id, protocol) }
-        if method == METHOD_PING {
+        if method == MethodInitialize { return initialize_reply(output, line, id, protocol) }
+        if method == MethodPing {
             let out = open_result(output, line, id, false)
             return finish(put(output, out, &"}}"))
         }
-        if method == METHOD_DISCOVER {
-            return error_reply(output, line, id, &"-32602",
+        if method == MethodDiscover {
+            return error_reply(output, line, id, InvalidParams,
                 &"Missing io.modelcontextprotocol/protocolVersion in params._meta")
         }
     }
-    if method == METHOD_CALL { return call_tool(output, line, request) }
-    if method == METHOD_LIST { return list_reply(output, line, id, request.modern) }
-    error_reply(output, line, id, &"-32601", &"Method not found")
+    if method == MethodCall { return call_tool(output, line, request) }
+    if method == MethodList { return list_reply(output, line, id, request.modern) }
+    error_reply(output, line, id, MethodNotFound, &"Method not found")
 }
 
 // Answer one message. The result is the length of the reply written to `output`,
@@ -330,15 +356,14 @@ function respond(line: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> Unsigned
     if blank(line) { return 0 }
     let none = Span { start: 0, end: 0 }
     let request = read_request(line)
-    if request.complete == false { return error_reply(output, line, none, &"-32700", &"Parse error") }
-    if request.invalid { return error_reply(output, line, none, &"-32600", &"Invalid Request") }
+    if request.complete == false { return error_reply(output, line, none, ParseError, &"Parse error") }
+    if request.invalid { return error_reply(output, line, none, InvalidRequest, &"Invalid Request") }
     let id = within(request.id, line)
-    // An id longer than this is not echoed back.
-    if id.end - id.start > 128 { return error_reply(output, line, none, &"-32600", &"Invalid Request") }
+    if id.end - id.start > ID_LIMIT { return error_reply(output, line, none, InvalidRequest, &"Invalid Request") }
     if present(request.method) == false {
         // A reply to something this server never asked needs no answer.
         if request.reply { return 0 }
-        return error_reply(output, line, id, &"-32600", &"Invalid Request")
+        return error_reply(output, line, id, InvalidRequest, &"Invalid Request")
     }
     // A message without an id is a notification, and a notification is never answered.
     if present(id) == false { return 0 }
