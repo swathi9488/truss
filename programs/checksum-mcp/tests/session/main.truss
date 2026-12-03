@@ -7,6 +7,7 @@
 //  70  tool-failures.truss    tools that cannot answer, and calls that cannot be routed
 //  90  not-requests.truss     lines that are not JSON, not messages, or need no answer
 // 120  size-limits.truss      the largest inputs and outputs
+// 140  pieces.truss           the reader, the text helpers, the writer and the tools on their own
 
 function main() -> UInt8 {
     let legacy = check_legacy_client()
@@ -23,5 +24,13 @@ function main() -> UInt8 {
     if messages != 0 { return messages }
     let input = check_input_limits()
     if input != 0 { return input }
-    check_output_limits()
+    let output = check_output_limits()
+    if output != 0 { return output }
+    let reader = check_reader()
+    if reader != 0 { return reader }
+    let helpers = check_text()
+    if helpers != 0 { return helpers }
+    let writer = check_writer()
+    if writer != 0 { return writer }
+    check_tools()
 }

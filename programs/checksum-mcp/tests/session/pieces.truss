@@ -1,0 +1,120 @@
+// The pieces the handler is built from, each called on its own: the reader,
+// the text helpers, the reply writer and the tools.
+
+// The reader records where each field is, exactly as the client wrote it.
+function check_reader() -> UInt8 {
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":\"six\",\"method\":\"tools/call\",\"params\":{\"name\":\"crc32\",\"arguments\":{\"text\":\"a\\nb\"}}}"
+    let request = read_request(&line)
+    if request.complete == false or request.invalid or request.reply or request.modern { return 140 }
+    if equal_bytes(field(&line, request.id), &"\"six\"") == false { return 141 }
+    if equal_bytes(field(&line, request.method), &"\"tools/call\"") == false { return 142 }
+    if equal_bytes(field(&line, request.name), &"\"crc32\"") == false { return 143 }
+    if equal_bytes(field(&line, request.text), &"\"a\\nb\"") == false { return 144 }
+    if present(request.protocol) or field(&line, request.protocol).len != 0 { return 145 }
+
+    let modern = "{\"id\":7,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    let second = read_request(&modern)
+    if second.complete == false or second.modern == false or second.capabilities == false { return 146 }
+    if equal_bytes(field(&modern, second.id), &"7") == false { return 147 }
+    if equal_bytes(field(&modern, second.protocol), &"\"2026-07-28\"") == false { return 148 }
+
+    // A line that stops early, a message that is not an object, and a reply.
+    if read_request(&"{\"id\":1").complete { return 149 }
+    if read_request(&"[]").invalid == false { return 150 }
+    if read_request(&"{\"id\":1,\"result\":{}}").reply == false { return 151 }
+
+    // A span that does not lie inside the line reads as an absent field.
+    if field(&line, Span { start: 5, end: 500 }).len != 0 { return 152 }
+    if field(&line, Span { start: 9, end: 3 }).len != 0 { return 153 }
+    0
+}
+
+function check_text() -> UInt8 {
+    // Escapes are undone: a newline, e with an acute accent, and a surrogate pair.
+    let mutable plain: [UInt8; 16] = [0; 16]
+    match decode_text(&"\"a\\n\\u00e9\\ud83d\\ude00\"", &mutable plain) {
+        Some(count) => if equal_bytes(&plain[0..count], &"a\né😀") == false { return 160 },
+        None => { return 160 },
+    }
+    match decode_text(&"\"\"", &mutable plain) {
+        Some(count) => if count != 0 { return 161 },
+        None => { return 161 },
+    }
+    // Text that does not fit is refused, not cut short.
+    let mutable small: [UInt8; 4] = [0; 4]
+    match decode_text(&"\"abcde\"", &mutable small) {
+        Some(_) => { return 162 },
+        None => {},
+    }
+
+    // Names are compared after their escapes are undone, and compared exactly.
+    if token_is(&"\"sh\\u0061256\"", &"sha256") == false { return 163 }
+    if token_is(&"\"sha256 \"", &"sha256") or token_is(&"\"sha25\"", &"sha256") { return 164 }
+    if token_is(&"5", &"5") { return 165 }
+    0
+}
+
+function check_writer() -> UInt8 {
+    // A quote, a backslash and a control character are escaped. Other text is copied.
+    let mutable output: [UInt8; 32] = [UNTOUCHED; 32]
+    let start = Out { at: 0, full: false }
+    let written = put_string(&mutable output, start, &"q\"\\\né")
+    let expected = "\"q\\\"\\\\\\u000aé\""
+    if written.full or written.at != expected.len or equal_bytes(&output[0..written.at], &expected) == false {
+        return 170
+    }
+    if output[written.at] != UNTOUCHED { return 171 }
+
+    // Bytes that are not UTF-8 are never written into a JSON string.
+    let invalid: [UInt8; 2] = [255; 2]
+    if put_string(&mutable output, start, &invalid).full == false { return 172 }
+
+    // A write that fits exactly succeeds. After one that does not, nothing more is written.
+    let mutable four: [UInt8; 5] = [UNTOUCHED; 5]
+    let fits = put(&mutable four[0..4], start, &"abcd")
+    if fits.full or fits.at != 4 or four[4] != UNTOUCHED { return 173 }
+    let over = put(&mutable four[0..4], Out { at: 2, full: false }, &"xyz")
+    if over.full == false or equal_bytes(&four[0..4], &"abcd") == false { return 174 }
+    let after = put(&mutable four[0..4], over, &"z")
+    if after.full == false or equal_bytes(&four[0..4], &"abcd") == false { return 175 }
+    0
+}
+
+function check_tools() -> UInt8 {
+    let mutable output: [UInt8; 64] = [0; 64]
+    match run_tool(ToolCrc32, &"123456789", &mutable output) {
+        ToolText(count) => if equal_bytes(&output[0..count], &"cbf43926") == false { return 180 },
+        ToolFailed(_) => { return 180 },
+    }
+    // A SHA-256 digest is 64 digits, which just fits. In 63 bytes it is refused.
+    match run_tool(ToolSha256, &"abc", &mutable output) {
+        ToolText(count) => if count != 64 { return 181 },
+        ToolFailed(_) => { return 181 },
+    }
+    match run_tool(ToolSha256, &"abc", &mutable output[0..63]) {
+        ToolText(_) => { return 182 },
+        ToolFailed(reason) => if reason != AnswerTooLarge { return 182 },
+    }
+    match run_tool(ToolBase64Decode, &"QUJD*", &mutable output) {
+        ToolText(_) => { return 183 },
+        ToolFailed(reason) => if reason != NotBase64 { return 183 },
+    }
+    match run_tool(ToolBase64Decode, &"/w==", &mutable output) {
+        ToolText(_) => { return 184 },
+        ToolFailed(reason) => if reason != NotText { return 184 },
+    }
+
+    match tool_named(&"\"base64_encode\"") {
+        Some(tool) => if tool != ToolBase64Encode { return 185 },
+        None => { return 185 },
+    }
+    match tool_named(&"\"md5\"") {
+        Some(_) => { return 186 },
+        None => {},
+    }
+    if method_named(&"\"tools/call\"") != MethodCall or method_named(&"\"server/discover\"") != MethodDiscover {
+        return 187
+    }
+    if method_named(&"\"Ping\"") != MethodOther or method_named(&"7") != MethodOther { return 188 }
+    0
+}

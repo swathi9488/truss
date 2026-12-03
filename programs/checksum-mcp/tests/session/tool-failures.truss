@@ -31,6 +31,10 @@ function check_tool_failures() -> UInt8 {
         &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":[{\"text\":\"abc\"}]}}",
         &required) == false
     { return 78 }
+    if replies(
+        &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sha256\",\"arguments\":{\"text\":{\"value\":\"abc\"}}}}",
+        &required) == false
+    { return 79 }
     check_unroutable_calls()
 }
 
@@ -38,21 +42,21 @@ function check_unroutable_calls() -> UInt8 {
     if fails(
         &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"md5\",\"arguments\":{\"text\":\"x\"}}}",
         &"-32602", &"Unknown tool") == false
-    { return 79 }
+    { return 80 }
     // Tool names are matched exactly.
     if fails(
         &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"SHA256\",\"arguments\":{\"text\":\"x\"}}}",
         &"-32602", &"Unknown tool") == false
-    { return 80 }
+    { return 81 }
     if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"text\":\"x\"}}}",
         &"-32602", &"Missing tool name") == false
-    { return 81 }
+    { return 82 }
     if fails(
         &"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":5,\"arguments\":{\"text\":\"x\"}}}",
         &"-32602", &"Missing tool name") == false
-    { return 82 }
+    { return 83 }
     if fails(&"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}", &"-32602", &"Missing tool name") == false {
-        return 83
+        return 84
     }
     0
 }

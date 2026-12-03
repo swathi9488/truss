@@ -31,6 +31,13 @@ function check_modern_client() -> UInt8 {
 
     let notification = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
     if no_reply(&notification) == false { return 24 }
+
+    // The version named in _meta is the one that counts. A stray protocolVersion beside it,
+    // which is where an older client's initialize names its version, does not replace it.
+    let both = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}},\"protocolVersion\":\"2024-11-05\"}}"
+    if reply_ends(&both, &"{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"resultType\":\"complete\"",
+        &"\"ttlMs\":3600000,\"cacheScope\":\"public\"}}", 288) == false
+    { return 25 }
     check_modern_refusals()
 }
 
@@ -40,22 +47,22 @@ function check_modern_refusals() -> UInt8 {
     if replies(&future,
         &"{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"],\"requested\":\"2030-01-01\"}}}")
         == false
-    { return 25 }
+    { return 26 }
 
     // The client's capabilities must be present and must be an object.
     let absent = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}"
     if fails(&absent, &"-32602", &"Missing io.modelcontextprotocol/clientCapabilities in params._meta") == false {
-        return 26
+        return 27
     }
     let array = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":[]}}}"
     if fails(&array, &"-32602", &"Missing io.modelcontextprotocol/clientCapabilities in params._meta") == false {
-        return 27
+        return 28
     }
 
     // initialize and ping were removed in 2026-07-28.
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
-    if fails(&ping, &"-32601", &"Method not found") == false { return 28 }
+    if fails(&ping, &"-32601", &"Method not found") == false { return 29 }
     let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
-    if fails(&initialize, &"-32601", &"Method not found") == false { return 29 }
+    if fails(&initialize, &"-32601", &"Method not found") == false { return 30 }
     0
 }
