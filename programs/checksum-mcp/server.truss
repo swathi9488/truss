@@ -1,10 +1,6 @@
 // Decide what to answer to one message. Nothing here reads or writes outside the
 // two buffers it is given, and nothing is remembered between messages.
 
-function present(span: Span) -> Bool terminates {
-    span.start < span.end
-}
-
 // A line of nothing but spaces, tabs and carriage returns asks for nothing.
 function blank(line: &Slice<UInt8>) -> Bool
     imports J = Json effects { read(line) }
@@ -14,16 +10,16 @@ function blank(line: &Slice<UInt8>) -> Bool
 }
 
 // Start a reply: the envelope and the request's own id, copied byte for byte.
-function open_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span) -> Out
-    effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len
+// An error for a line whose id cannot be trusted is given an empty id and carries none.
+function open_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>) -> Out
+    effects { write(output), read(id) }
     ensures result.at <= output.len
     terminates
 {
     let mutable out = put(output, Out { at: 0, full: false }, &"{\"jsonrpc\":\"2.0\"")
-    if id.start < id.end {
+    if id.len > 0 {
         out = put(output, out, &",\"id\":")
-        out = put(output, out, &line[id.start..id.end])
+        out = put(output, out, id)
     }
     out
 }
@@ -38,14 +34,13 @@ function finish(out: Out) -> UnsignedWord
 // The JSON-RPC errors this server answers with.
 enum Refusal { ParseError, InvalidRequest, MethodNotFound, InvalidParams }
 
-function error_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, refusal: Refusal,
+function error_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, refusal: Refusal,
     message: &Slice<UInt8>) -> UnsignedWord
-    effects { write(output), read(line), read(message) }
-    requires id.start <= id.end and id.end <= line.len
+    effects { write(output), read(id), read(message) }
     ensures result <= output.len
     terminates
 {
-    let mutable out = open_reply(output, line, id)
+    let mutable out = open_reply(output, id)
     out = put(output, out, &",\"error\":{\"code\":")
     out = match refusal {
         ParseError => put(output, out, &"-32700"),
@@ -60,13 +55,12 @@ function error_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Spa
 }
 
 // Start a successful reply. A 2026-07-28 reply names its result type and the server.
-function open_result(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool) -> Out
-    effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len
+function open_result(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool) -> Out
+    effects { write(output), read(id) }
     ensures result.at <= output.len
     terminates
 {
-    let mutable out = open_reply(output, line, id)
+    let mutable out = open_reply(output, id)
     out = put(output, out, &",\"result\":{")
     if modern {
         out = put(output, out, &"\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":")
@@ -129,14 +123,13 @@ function put_versions(output: &mutable Slice<UInt8>, out: Out) -> Out
     put(output, out, &"[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\",\"2024-11-05\"]")
 }
 
-function tool_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool,
+function tool_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool,
     text: &Slice<UInt8>, failed: Bool) -> UnsignedWord
-    imports J = Json, U = Utf8 effects { write(output), read(line), read(text) }
-    requires id.start <= id.end and id.end <= line.len
+    imports J = Json, U = Utf8 effects { write(output), read(id), read(text) }
     ensures result <= output.len
     terminates
 {
-    let mutable out = open_result(output, line, id, modern)
+    let mutable out = open_result(output, id, modern)
     out = put(output, out, &"\"content\":[{\"type\":\"text\",\"text\":")
     out = put_string(output, out, text)
     if failed {
@@ -148,64 +141,61 @@ function tool_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span
 }
 
 // Tell the model why a tool could not answer.
-function failure_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool,
+function failure_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool,
     failure: ToolFailure) -> UnsignedWord
-    imports J = Json, U = Utf8 effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len
+    imports J = Json, U = Utf8 effects { write(output), read(id) }
     ensures result <= output.len
     terminates
 {
     match failure {
-        NotBase64 => tool_reply(output, line, id, modern, &"The text is not valid padded Base64.", true),
-        NotText => tool_reply(output, line, id, modern,
+        NotBase64 => tool_reply(output, id, modern, &"The text is not valid padded Base64.", true),
+        NotText => tool_reply(output, id, modern,
             &"The decoded bytes are not UTF-8 text, so they cannot be returned as text.", true),
-        AnswerTooLarge => tool_reply(output, line, id, modern, &"The result is too large to return.", true),
+        AnswerTooLarge => tool_reply(output, id, modern, &"The result is too large to return.", true),
     }
 }
 
-// Run `tool` on the text argument at `text` and reply with its answer.
-function run_call(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool, tool: Tool,
-    text: Span) -> UnsignedWord
+// Run `tool` on the text argument, which is still a JSON string token, and reply with its answer.
+function run_call(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool, tool: Tool,
+    text: &Slice<UInt8>) -> UnsignedWord
     imports J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
-    effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len and text.start <= text.end and text.end <= line.len
+    effects { write(output), read(id), read(text) }
     ensures result <= output.len
     terminates
 {
     // A string token is at least its two quotes.
-    if text.end - text.start < 2 {
-        return tool_reply(output, line, id, modern, &"The \"text\" argument is required and must be a string.", true)
+    if text.len < 2 {
+        return tool_reply(output, id, modern, &"The \"text\" argument is required and must be a string.", true)
     }
     let mutable plain: [UInt8; TEXT_LIMIT] = [0; TEXT_LIMIT]
-    let length = match decode_text(&line[text.start..text.end], &mutable plain) {
+    let length = match decode_text(text, &mutable plain) {
         Some(length) => length,
-        None => { return tool_reply(output, line, id, modern, &"The text could not be read.", true) },
+        None => { return tool_reply(output, id, modern, &"The text could not be read.", true) },
     }
     let mutable answer: [UInt8; ANSWER_LIMIT] = [0; ANSWER_LIMIT]
     let failure = match run_tool(tool, &plain[0..length], &mutable answer) {
         ToolText(count) => {
-            let written = tool_reply(output, line, id, modern, &answer[0..count], false)
+            let written = tool_reply(output, id, modern, &answer[0..count], false)
             if written > 0 { return written }
             AnswerTooLarge
         },
         ToolFailed(reason) => reason,
     }
-    failure_reply(output, line, id, modern, failure)
+    failure_reply(output, id, modern, failure)
 }
 
 // Answer tools/call. A call that names no tool this server has is a protocol error.
-function call_tool(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
+function call_tool(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, line: &Slice<UInt8>, request: Request)
+    -> UnsignedWord
     imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
-    effects { write(output), read(line) }
+    effects { write(output), read(id), read(line) }
     ensures result <= output.len
     terminates
 {
-    let id = within(request.id, line)
-    let name = within(request.name, line)
-    if present(name) == false { return error_reply(output, line, id, InvalidParams, &"Missing tool name") }
-    match tool_named(&line[name.start..name.end]) {
-        Some(tool) => run_call(output, line, id, request.modern, tool, within(request.text, line)),
-        None => error_reply(output, line, id, InvalidParams, &"Unknown tool"),
+    if present(request.name) == false { return error_reply(output, id, InvalidParams, &"Missing tool name") }
+    match tool_named(field(line, request.name)) {
+        Some(tool) => run_call(output, id, request.modern, tool, field(line, request.text)),
+        None => error_reply(output, id, InvalidParams, &"Unknown tool"),
     }
 }
 
@@ -225,26 +215,24 @@ function method_named(name: &Slice<UInt8>) -> Method
     MethodOther
 }
 
-function list_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool) -> UnsignedWord
-    effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len
+function list_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, modern: Bool) -> UnsignedWord
+    effects { write(output), read(id) }
     ensures result <= output.len
     terminates
 {
-    let mutable out = open_result(output, line, id, modern)
+    let mutable out = open_result(output, id, modern)
     out = put_tools(output, out)
     if modern { out = put(output, out, &",\"ttlMs\":3600000,\"cacheScope\":\"public\"") }
     out = put(output, out, &"}}")
     finish(out)
 }
 
-function discover_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span) -> UnsignedWord
-    effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len
+function discover_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>) -> UnsignedWord
+    effects { write(output), read(id) }
     ensures result <= output.len
     terminates
 {
-    let mutable out = open_result(output, line, id, true)
+    let mutable out = open_result(output, id, true)
     out = put(output, out, &"\"supportedVersions\":")
     out = put_versions(output, out)
     out = put(output, out, &",\"capabilities\":{\"tools\":{}},\"ttlMs\":3600000,\"cacheScope\":\"public\"}}")
@@ -253,18 +241,15 @@ function discover_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: 
 
 // An older client opens with initialize and names the newest version it speaks.
 // Answer with that version when this server speaks it too, and with 2025-11-25 otherwise.
-function initialize_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, protocol: Span) -> UnsignedWord
-    imports C = JsonCodec effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len and protocol.start <= protocol.end and protocol.end <= line.len
+function initialize_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, offered: &Slice<UInt8>) -> UnsignedWord
+    imports C = JsonCodec effects { write(output), read(id), read(offered) }
     ensures result <= output.len
     terminates
 {
-    let mutable out = open_result(output, line, id, false)
+    let mutable out = open_result(output, id, false)
     out = put(output, out, &"\"protocolVersion\":")
-    if token_is(&line[protocol.start..protocol.end], &"2025-06-18")
-        or token_is(&line[protocol.start..protocol.end], &"2024-11-05")
-    {
-        out = put(output, out, &line[protocol.start..protocol.end])
+    if token_is(offered, &"2025-06-18") or token_is(offered, &"2024-11-05") {
+        out = put(output, out, offered)
     } else {
         out = put(output, out, &"\"2025-11-25\"")
     }
@@ -273,69 +258,57 @@ function initialize_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id
     finish(out)
 }
 
-function unsupported_version_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, protocol: Span)
+// Refuse a 2026-07-28 request that names a version this server does not speak.
+function unsupported_version_reply(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, requested: &Slice<UInt8>)
     -> UnsignedWord
-    effects { write(output), read(line) }
-    requires id.start <= id.end and id.end <= line.len and protocol.start <= protocol.end and protocol.end <= line.len
+    effects { write(output), read(id), read(requested) }
     ensures result <= output.len
     terminates
 {
-    let mutable out = open_reply(output, line, id)
+    let mutable out = open_reply(output, id)
     out = put(output, out, &",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",")
     out = put(output, out, &"\"data\":{\"supported\":")
     out = put_versions(output, out)
     out = put(output, out, &",\"requested\":")
-    out = put(output, out, &line[protocol.start..protocol.end])
+    out = put(output, out, requested)
     out = put(output, out, &"}}}")
     finish(out)
 }
 
-// Every position in a request comes from a token inside the line. Restating that
-// here lets a caller slice the line without a bounds check of its own. A position
-// that did not lie inside the line would be treated as absent.
-function within(span: Span, line: &Slice<UInt8>) -> Span
-    ensures result.start <= result.end and result.end <= line.len
-    terminates
-{
-    if span.start <= span.end and span.end <= line.len { span } else { Span { start: 0, end: 0 } }
-}
-
 // Answer a request: a message with a method and an id.
-function dispatch(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
+function dispatch(output: &mutable Slice<UInt8>, id: &Slice<UInt8>, line: &Slice<UInt8>, request: Request)
+    -> UnsignedWord
     imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
-    effects { write(output), read(line) }
+    effects { write(output), read(id), read(line) }
     ensures result <= output.len
     terminates
 {
-    let id = within(request.id, line)
-    let name = within(request.method, line)
-    let protocol = within(request.protocol, line)
-    let method = method_named(&line[name.start..name.end])
+    let method = method_named(field(line, request.method))
     if request.modern {
         // A 2026-07-28 client names its version and capabilities on every request.
-        if token_is(&line[protocol.start..protocol.end], &"2026-07-28") == false {
-            return unsupported_version_reply(output, line, id, protocol)
+        if token_is(field(line, request.protocol), &"2026-07-28") == false {
+            return unsupported_version_reply(output, id, field(line, request.protocol))
         }
         if request.capabilities == false {
-            return error_reply(output, line, id, InvalidParams,
+            return error_reply(output, id, InvalidParams,
                 &"Missing io.modelcontextprotocol/clientCapabilities in params._meta")
         }
-        if method == MethodDiscover { return discover_reply(output, line, id) }
+        if method == MethodDiscover { return discover_reply(output, id) }
     } else {
         // An older client. initialize and ping exist only in its revisions of the protocol.
-        if method == MethodInitialize { return initialize_reply(output, line, id, protocol) }
+        if method == MethodInitialize { return initialize_reply(output, id, field(line, request.protocol)) }
         if method == MethodPing {
-            let out = open_result(output, line, id, false)
+            let out = open_result(output, id, false)
             return finish(put(output, out, &"}}"))
         }
         if method == MethodDiscover {
-            return error_reply(output, line, id, InvalidParams,
+            return error_reply(output, id, InvalidParams,
                 &"Missing io.modelcontextprotocol/protocolVersion in params._meta")
         }
     }
-    if method == MethodCall { return call_tool(output, line, request) }
-    if method == MethodList { return list_reply(output, line, id, request.modern) }
-    error_reply(output, line, id, MethodNotFound, &"Method not found")
+    if method == MethodCall { return call_tool(output, id, line, request) }
+    if method == MethodList { return list_reply(output, id, request.modern) }
+    error_reply(output, id, MethodNotFound, &"Method not found")
 }
 
 // Answer one message. The result is the length of the reply written to `output`,
@@ -347,18 +320,17 @@ function respond(line: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> Unsigned
     terminates
 {
     if blank(line) { return 0 }
-    let none = Span { start: 0, end: 0 }
     let request = read_request(line)
-    if request.complete == false { return error_reply(output, line, none, ParseError, &"Parse error") }
-    if request.invalid { return error_reply(output, line, none, InvalidRequest, &"Invalid Request") }
-    let id = within(request.id, line)
-    if id.end - id.start > ID_LIMIT { return error_reply(output, line, none, InvalidRequest, &"Invalid Request") }
+    // An error for a line that is not a usable message carries no id.
+    if request.complete == false { return error_reply(output, &"", ParseError, &"Parse error") }
+    if request.invalid { return error_reply(output, &"", InvalidRequest, &"Invalid Request") }
+    if field(line, request.id).len > ID_LIMIT { return error_reply(output, &"", InvalidRequest, &"Invalid Request") }
     if present(request.method) == false {
         // A reply to something this server never asked needs no answer.
         if request.reply { return 0 }
-        return error_reply(output, line, id, InvalidRequest, &"Invalid Request")
+        return error_reply(output, field(line, request.id), InvalidRequest, &"Invalid Request")
     }
     // A message without an id is a notification, and a notification is never answered.
-    if present(id) == false { return 0 }
-    dispatch(output, line, request)
+    if present(request.id) == false { return 0 }
+    dispatch(output, field(line, request.id), line, request)
 }

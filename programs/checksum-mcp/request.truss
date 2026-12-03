@@ -38,6 +38,22 @@ record Request {
     capabilities: Bool,
 }
 
+function present(span: Span) -> Bool terminates {
+    span.start < span.end
+}
+
+// The bytes of one field of a request, taken from the line it was read from.
+// An absent field is empty. Every span the reader records is a token of the
+// line, but that is not stated to the compiler, so a span outside the line
+// would be read as absent too.
+function field(line: &Slice<UInt8>, span: Span) -> &Slice<UInt8> borrows line
+    effects { read(line) }
+    terminates
+{
+    if span.start <= span.end and span.end <= line.len { return &line[span.start..span.end] }
+    &line[0..0]
+}
+
 function equal_bytes(left: &Slice<UInt8>, right: &Slice<UInt8>) -> Bool
     imports B = Bytes effects { read(left), read(right) }
     terminates
