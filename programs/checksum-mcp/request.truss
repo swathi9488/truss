@@ -39,19 +39,10 @@ record Request {
 }
 
 function equal_bytes(left: &Slice<UInt8>, right: &Slice<UInt8>) -> Bool
-    effects { read(left), read(right) }
+    imports B = Bytes effects { read(left), read(right) }
     terminates
 {
-    if left.len != right.len { return false }
-    let mutable at: UnsignedWord = 0
-    while at < left.len
-        invariant at <= left.len and left.len == right.len
-        decreases to_natural(left.len) - to_natural(at)
-    {
-        if left[at] != right[at] { return false }
-        at = at + 1
-    }
-    true
+    left.len == right.len and B.starts_with(left, 0, right)
 }
 
 // Compare a quoted JSON string token with plain text, after undoing its escapes.

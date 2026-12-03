@@ -5,21 +5,13 @@
 record Out { at: UnsignedWord, full: Bool }
 
 function put(output: &mutable Slice<UInt8>, out: Out, bytes: &Slice<UInt8>) -> Out
-    effects { write(output), read(bytes) }
+    imports B = Bytes effects { write(output), read(bytes) }
     requires out.at <= output.len
     ensures result.at <= output.len
     terminates
 {
     if out.full or bytes.len > output.len - out.at { return Out { at: out.at, full: true } }
-    let mutable index: UnsignedWord = 0
-    while index < bytes.len
-        invariant index <= bytes.len and to_natural(out.at) + to_natural(bytes.len) <= to_natural(output.len)
-        decreases to_natural(bytes.len) - to_natural(index)
-    {
-        output[out.at + index] = bytes[index]
-        index = index + 1
-    }
-    Out { at: out.at + bytes.len, full: false }
+    Out { at: B.copy(output, out.at, bytes, 0, bytes.len).next, full: false }
 }
 
 // Read one character of UTF-8 text. This restates the part of the Utf8 contract

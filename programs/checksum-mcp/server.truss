@@ -5,19 +5,12 @@ function present(span: Span) -> Bool terminates {
     span.start < span.end
 }
 
+// A line of nothing but spaces, tabs and carriage returns asks for nothing.
 function blank(line: &Slice<UInt8>) -> Bool
-    effects { read(line) }
+    imports J = Json effects { read(line) }
     terminates
 {
-    let mutable at: UnsignedWord = 0
-    while at < line.len
-        invariant at <= line.len
-        decreases to_natural(line.len) - to_natural(at)
-    {
-        if line[at] != ' ' and line[at] != '\t' and line[at] != '\r' and line[at] != '\n' { return false }
-        at = at + 1
-    }
-    true
+    J.whitespace_end(line, 0) == line.len
 }
 
 // Start a reply: the envelope and the request's own id, copied byte for byte.
@@ -173,7 +166,7 @@ function failure_reply(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: S
 // Run `tool` on the text argument at `text` and reply with its answer.
 function run_call(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, modern: Bool, tool: Tool,
     text: Span) -> UnsignedWord
-    imports J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    imports J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
     effects { write(output), read(line) }
     requires id.start <= id.end and id.end <= line.len and text.start <= text.end and text.end <= line.len
     ensures result <= output.len
@@ -202,7 +195,7 @@ function run_call(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, id: Span, 
 
 // Answer tools/call. A call that names no tool this server has is a protocol error.
 function call_tool(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
-    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
     effects { write(output), read(line) }
     ensures result <= output.len
     terminates
@@ -309,7 +302,7 @@ function within(span: Span, line: &Slice<UInt8>) -> Span
 
 // Answer a request: a message with a method and an id.
 function dispatch(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: Request) -> UnsignedWord
-    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
     effects { write(output), read(line) }
     ensures result <= output.len
     terminates
@@ -348,7 +341,7 @@ function dispatch(output: &mutable Slice<UInt8>, line: &Slice<UInt8>, request: R
 // Answer one message. The result is the length of the reply written to `output`,
 // or zero when the message needs no reply.
 function respond(line: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
-    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    imports C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
     effects { read(line), write(output) }
     ensures result <= output.len
     terminates

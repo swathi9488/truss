@@ -22,7 +22,7 @@ function tool_named(name: &Slice<UInt8>) -> Option<Tool>
 
 // Run one tool on `text` and write its answer at the start of `output`.
 function run_tool(tool: Tool, text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
-    imports S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder, U = Utf8
+    imports S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder, U = Utf8
     effects { read(text), read(output), write(output) }
     ensures match result {
         ToolText(count) => count <= output.len,
@@ -82,14 +82,14 @@ function hex(bytes: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
 }
 
 function base64_encode(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
-    imports B = Base64 effects { read(text), write(output) }
+    imports B64 = Base64 effects { read(text), write(output) }
     ensures match result {
         ToolText(count) => count <= output.len,
         ToolFailed(_) => true,
     }
     terminates
 {
-    match B.encode(text, output) {
+    match B64.encode(text, output) {
         Written(count) => ToolText(count),
         InvalidInput => ToolFailed(AnswerTooLarge),
         InsufficientSpace => ToolFailed(AnswerTooLarge),
@@ -98,14 +98,14 @@ function base64_encode(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> To
 
 // The decoded bytes are returned as text, so they have to be UTF-8.
 function base64_decode(text: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> ToolResult
-    imports B = Base64, U = Utf8 effects { read(text), read(output), write(output) }
+    imports B64 = Base64, U = Utf8 effects { read(text), read(output), write(output) }
     ensures match result {
         ToolText(count) => count <= output.len,
         ToolFailed(_) => true,
     }
     terminates
 {
-    let count = match B.decode(text, output) {
+    let count = match B64.decode(text, output) {
         Written(count) => count,
         InvalidInput => { return ToolFailed(NotBase64) },
         InsufficientSpace => { return ToolFailed(AnswerTooLarge) },

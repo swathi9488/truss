@@ -1,7 +1,7 @@
 // The message handler may touch only the line it reads and the buffer it fills.
 // This copy also writes to standard output, so the compiler has to refuse it.
 function leaky(line: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWord
-    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
     effects { read(line), write(output) }
 {
     F.write_all_output(line);
@@ -9,7 +9,7 @@ function leaky(line: &Slice<UInt8>, output: &mutable Slice<UInt8>) -> UnsignedWo
 }
 
 function main() -> UInt8
-    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B = Base64, H = Hex, O = ByteOrder
+    imports F = Files, C = JsonCodec, J = Json, U = Utf8, S = Sha256, K = Crc32, B64 = Base64, H = Hex, O = ByteOrder
 {
     let mutable output: [UInt8; 1024] = [0; 1024]
     if leaky(&"{}", &mutable output) > 0 { 0 } else { 1 }
